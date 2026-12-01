@@ -6,6 +6,10 @@ on:
   schedule:
     - cron: "17 4 * * *"   # tous les jours à 4h17 UTC
   workflow_dispatch:        # bouton « Run workflow » pour lancer à la main
+    inputs:
+      max_minutes:
+        description: "Minutes d'analyse Stockfish (petit nombre = publication rapide)"
+        default: "270"
 
 permissions:
   contents: write
@@ -32,7 +36,7 @@ jobs:
       - run: pip install -r requirements.txt
       # 270 min max d'analyse + 40 min d'explorateur lichess : le premier import d'un gros
       # historique (~14 500 parties) se fait en plusieurs jours, chaque nuit reprend où la précédente s'est arrêtée.
-      - run: python run.py --stockfish /usr/games/stockfish --max-minutes 270 --masters-minutes 40
+      - run: python run.py --stockfish /usr/games/stockfish --max-minutes ${{ inputs.max_minutes || '270' }} --masters-minutes 40
         env:
           LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
       # Seuls les caches (parties brutes, analyses, théorie des maîtres) sont versionnés ;
