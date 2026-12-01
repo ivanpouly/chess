@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+.DS_Store
+# généré par run.py à chaque lancement (labels.json, lui, est versionné)
+site/data/games.json
+site/data/games/

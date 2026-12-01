@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Analyse de mes parties</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Mes parties</h1>
+    <nav>
+      <a href="#/ouvertures">Ouvertures</a>
+      <a href="#/parties">Parties</a>
+      <a href="#/temps">Temps</a>
+    </nav>
+    <div class="filters">
+      <label>Cadence
+        <select id="f-tc"><option value="">toutes</option></select>
+      </label>
+      <label>Depuis <input id="f-since" type="month"></label>
+      <label><input id="f-rated" type="checkbox"> classées seulement</label>
+    </div>
+    <div class="labels-io">
+      <button id="export-labels" title="Sauvegarder mes annotations (misclicks, notes) dans un fichier">Exporter annotations</button>
+      <label class="button">Importer<input id="import-labels" type="file" accept=".json" hidden></label>
+    </div>
+  </header>
+  <main id="view"><p>Chargement…</p></main>
+  <footer id="footer"></footer>
+  <script src="app.js"></script>
+</body>
+</html>

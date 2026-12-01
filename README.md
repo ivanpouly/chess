@@ -1,0 +1,63 @@
+# Analyse de mes parties chess.com
+
+Importe automatiquement les parties de `DaoudaPrime67`, les analyse avec Stockfish et publie un site statique avec :
+
+- **Ouvertures** : pour chaque structure (1.e4, 1.d4, contre 1.e4…) et chaque famille d'ouverture, dans quelle mesure tu sors de l'ouverture mieux ou moins bien que tu n'y es entré, et à quel coup on quitte la théorie.
+- **Parties** : un tableau triable avec un signal de domination par phase (ouverture, milieu, finale), la sortie de théorie, la pire erreur d'ouverture et le nombre de gaffes.
+- **Partie** : un échiquier navigable (flèches ← →), la courbe de % de gain, les erreurs d'ouverture, les grandes gaffes avec leur contexte (misclick avec le coup voulu, zeitnot, coup rapide, coup réfléchi), la pendule et une note libre.
+- **Temps** : la pendule aux coups 15 et 30, toi contre l'adversaire, le temps par phase, les zeitnots, les pertes au temps, et ton taux d'erreurs selon le temps restant et le temps passé sur le coup.
+
+## Lancer en local (Mac)
+
+```bash
+brew install stockfish
+pip3 install -r requirements.txt
+python3 run.py                       # import + analyse des nouvelles parties + génération du site
+python3 -m http.server -d site 8000  # puis ouvrir http://localhost:8000
+```
+
+La première analyse est longue : environ 8 s par partie sur un Mac récent, soit ~33 h pour les ~14 500 parties de l'historique. `run.py` affiche une estimation. Tu peux l'interrompre (Ctrl-C) ou utiliser `--max-minutes 30` : les parties déjà analysées sont gardées dans `data/analysis/` et ne sont jamais réanalysées. Pour commencer petit, mets `SINCE = "2026-06"` dans `config.py`.
+
+## Mise en ligne automatique (GitHub Pages, gratuit)
+
+Le workflow est dans `.github/workflows/update.yml`. Il tourne chaque nuit : import, analyse (270 min max), théorie des maîtres (40 min max), sauvegarde des caches `data/` dans le dépôt, publication du site sur GitHub Pages. L'historique complet demande environ une semaine de nuits ; chaque nuit reprend où la précédente s'est arrêtée.
+
+1. Dépôt **public** sur GitHub (Pages et Actions sont gratuits pour un dépôt public).
+2. *Settings → Pages → Source* : **GitHub Actions**.
+3. *Settings → Secrets and variables → Actions* : secret `LICHESS_TOKEN` (facultatif : l'explorateur répond aussi sans token, mais avec des limites de débit plus basses). En ligne de commande : `gh secret set LICHESS_TOKEN`.
+4. *Actions → Mise à jour des parties → Run workflow* pour lancer sans attendre la nuit.
+
+`site/data/games.json` et `site/data/games/` ne sont pas versionnés : ils sont régénérés à chaque lancement à partir de `data/`.
+
+Le site sera public, mais tes parties chess.com le sont déjà.
+
+## Méthode (fixée à l'avance, réglable dans `config.py`)
+
+- **% de gain** : l'éval Stockfish convertie en probabilité de gain (formule de lichess), de ton point de vue. Une perte de 2 pions à +8 compte presque pour rien, la même perte à égalité compte beaucoup.
+- **Erreur d'un coup** = baisse de ton % de gain sur ce coup. Seuils : imprécision ≥ 10 points, erreur ≥ 20, gaffe ≥ 30.
+- **Phases** : l'ouverture couvre les 15 premiers coups. La finale commence quand il reste au plus 6 pièces hors rois et pions. Le milieu de jeu est entre les deux.
+- **Signal d'une phase** = variation de ton % de gain pendant cette phase : + si ≥ +10, − si ≤ −10. Il mesure qui a mieux joué *pendant* la phase, indépendamment de la phase précédente.
+- **Sortie de théorie** = premier coup de la partie joué dans moins de 5 parties de maîtres depuis cette position (explorateur lichess « masters », parties OTB de joueurs ≥ 2200). La base est indexée par position, donc les transpositions sont gérées. Chaque position demandée est gardée dans `data/masters.json` et n'est plus jamais redemandée. Le token `LICHESS_TOKEN` est envoyé s'il est défini.
+  *Repli* : si l'explorateur ne répond pas (ou si le temps alloué est écoulé), la sortie de la partie est calculée sur les ~3500 lignes nommées de lichess (`pipeline/openings/`), qui s'arrêtent vers le coup 6–12. La vue d'une partie indique quelle définition a servi. `--no-masters` force le repli.
+- **Misclick probable** : une gaffe (perte ≥ 30) qui fait passer ton % de gain de ≥ 40 à ≤ 15, **et** un coup légal de la même pièce vers une case adjacente à la case d'arrivée aurait perdu moins de 10 points (vérifié avec Stockfish à la même profondeur). Ce coup voisin est affiché comme « coup voulu probable » (et encadré en vert sur l'échiquier). Le temps passé n'entre pas en compte. Confirme ou rejette avec le bouton dans la vue de la partie : ta correction l'emporte toujours.
+
+## Tes annotations
+
+Les misclicks confirmés et les notes sont enregistrés dans ton navigateur. Pour les sauvegarder ou les retrouver sur un autre appareil, utilise *Exporter annotations*, puis place le fichier dans `site/data/labels.json` : le site le charge au démarrage, y compris en ligne.
+
+## Structure
+
+```
+config.py              réglages (pseudo, profondeur, seuils)
+run.py                 point d'entrée
+pipeline/fetch.py      import chess.com (isolé : lichess pourra s'ajouter ici)
+pipeline/analyze.py    Stockfish, une éval par position, cache par partie
+pipeline/openings.py   livre d'ouvertures lichess (repli)
+pipeline/masters.py    explorateur lichess masters, cache par position
+pipeline/report.py     calcul des erreurs, phases, théorie, temps
+site/                  le site (HTML + JS sans dépendance)
+data/raw/              parties brutes par mois
+data/analysis/         cache des analyses moteur (+ coups voisins des misclicks)
+data/masters.json      cache de l'explorateur masters
+.github/workflows/     mise à jour nocturne et publication
+```

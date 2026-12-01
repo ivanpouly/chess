@@ -1,0 +1,492 @@
+// Site statique : lit data/games.json (résumés) et data/games/<id>.json (détail d'une partie).
+// Les statistiques sont calculées ici, dans le navigateur, pour que tes annotations
+// (misclicks confirmés ou rejetés) les modifient immédiatement.
+
+const S = {
+  meta: {}, games: [], labels: {},
+  sort: { key: "end_time", dir: -1 },
+  game: null, ply: 0,
+};
+const LS_KEY = "chess-labels-v1";
+const $ = (sel) => document.querySelector(sel);
+
+// ---------------------------------------------------------------- utilitaires
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const fmt = (x, d = 0) => (x === null || x === undefined || Number.isNaN(x) ? "–" : x.toFixed(d));
+const signed = (x, d = 0) => (x === null || x === undefined ? "–" : (x > 0 ? "+" : "") + x.toFixed(d));
+const mean = (a) => { a = a.filter((x) => x !== null && x !== undefined); return a.length ? a.reduce((s, x) => s + x, 0) / a.length : null; };
+const se = (a) => { a = a.filter((x) => x !== null && x !== undefined); if (a.length < 2) return null; const m = mean(a); return Math.sqrt(a.reduce((s, x) => s + (x - m) ** 2, 0) / (a.length - 1) / a.length); };
+const pct = (k, n) => (n ? (100 * k) / n : null);
+const date = (t) => new Date(t * 1000).toLocaleDateString("fr-CH");
+const clockStr = (s) => (s === null || s === undefined ? "–" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
+const T = () => S.meta.thresholds || {};
+
+function chip(delta) {
+  if (delta === null || delta === undefined) return `<span class="chip zero">–</span>`;
+  const t = T().SIGNAL_THRESHOLD ?? 10;
+  const cls = delta >= t ? "pos" : delta <= -t ? "neg" : "zero";
+  return `<span class="chip ${cls}" title="variation de ton % de gain pendant la phase">${signed(delta)}</span>`;
+}
+
+// ---------------------------------------------------------------- annotations
+function loadLabels(base) {
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); } catch (e) { /* stockage indisponible */ }
+  S.labels = { ...base, ...local };
+}
+function saveLabels() { try { localStorage.setItem(LS_KEY, JSON.stringify(S.labels)); } catch (e) { /* ignore */ } }
+function labelOf(id) { return (S.labels[id] = S.labels[id] || { mc: {}, note: "" }); }
+
+// Un coup est-il un misclick ? Ton annotation l'emporte sur la détection automatique.
+function isMisclick(g, b) {
+  const v = S.labels[g.id]?.mc?.[b.ply];
+  return v === undefined ? b.kind === "misclick" : v;
+}
+function realBlunders(g) { return g.blunders.filter((b) => !isMisclick(g, b)); }
+function misclicks(g) { return g.blunders.filter((b) => isMisclick(g, b)); }
+
+// ---------------------------------------------------------------- filtres globaux
+function filtered() {
+  const tc = $("#f-tc").value, since = $("#f-since").value, rated = $("#f-rated").checked;
+  const sinceT = since ? new Date(since + "-01").getTime() / 1000 : 0;
+  return S.games.filter((g) => (!tc || g.time_class === tc) && g.end_time >= sinceT && (!rated || g.rated));
+}
+
+function parseHash() {
+  const [path, query] = (location.hash || "#/ouvertures").slice(2).split("?");
+  return { parts: path.split("/"), params: new URLSearchParams(query || "") };
+}
+
+// ---------------------------------------------------------------- démarrage
+async function init() {
+  const res = await fetch("data/games.json", { cache: "no-cache" });
+  if (!res.ok) { $("#view").innerHTML = "<p>Pas de données : lance d'abord <code>python3 run.py</code>.</p>"; return; }
+  const data = await res.json();
+  S.meta = data.meta; S.games = data.games;
+  let base = {};
+  try { const r = await fetch("data/labels.json", { cache: "no-cache" }); if (r.ok) base = await r.json(); } catch (e) { /* facultatif */ }
+  loadLabels(base);
+
+  const classes = [...new Set(S.games.map((g) => g.time_class))];
+  $("#f-tc").innerHTML += classes.map((c) => `<option>${c}</option>`).join("");
+  for (const id of ["#f-tc", "#f-since", "#f-rated"]) $(id).addEventListener("change", route);
+  $("#export-labels").onclick = exportLabels;
+  $("#import-labels").onchange = importLabels;
+  const t = T();
+  $("#footer").textContent = `${S.meta.username} · ${S.games.length} parties analysées · mis à jour ${S.meta.generated_at} · ` +
+    `Stockfish profondeur ${t.ENGINE_DEPTH} · gaffe = perte ≥ ${t.BLUNDER} pts de % de gain · ouverture = ${t.OPENING_END_PLY / 2} premiers coups`;
+  window.addEventListener("hashchange", route);
+  document.addEventListener("keydown", onKey);
+  route();
+}
+
+function exportLabels() {
+  const blob = new Blob([JSON.stringify(S.labels, null, 1)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = "labels.json"; a.click();
+}
+async function importLabels(ev) {
+  const file = ev.target.files[0]; if (!file) return;
+  S.labels = { ...S.labels, ...JSON.parse(await file.text()) }; saveLabels(); route();
+}
+
+function route() {
+  const { parts, params } = parseHash();
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/" + parts[0]));
+  if (parts[0] === "parties") return viewGames(params);
+  if (parts[0] === "partie") return viewGame(parts[1]);
+  if (parts[0] === "temps") return viewTime();
+  return viewOpenings();
+}
+
+// ---------------------------------------------------------------- vue Ouvertures
+function aggregate(list) {
+  const n = list.length;
+  const od = list.map((g) => g.phases.opening?.delta);
+  const exits = list.filter((g) => g.book_exit);
+  return {
+    n,
+    score: pct(list.reduce((s, g) => s + g.score, 0), n),
+    open: mean(od), openSe: se(od),
+    plus: pct(list.filter((g) => g.phases.opening?.signal === 1).length, n),
+    minus: pct(list.filter((g) => g.phases.opening?.signal === -1).length, n),
+    exitMove: mean(exits.map((g) => Math.ceil(g.book_exit.ply / 2))),
+    exitMe: pct(exits.filter((g) => g.book_exit.me).length, exits.length),
+    openErr: mean(list.map((g) => g.opening_errors.filter((e) => e.loss >= (T().MISTAKE ?? 20)).length)),
+    openAcc: mean(list.map((g) => g.phases.opening?.accuracy)),
+    mid: mean(list.map((g) => g.phases.middlegame?.delta)),
+    blunders: mean(list.map((g) => realBlunders(g).length)),
+  };
+}
+
+function aggCells(a) {
+  const small = a.n < 20 ? ` <span class="small-n" title="moins de 20 parties : très bruité">⚠</span>` : "";
+  return `<td>${a.n}${small}</td><td>${fmt(a.score)} %</td>
+    <td>${chip(a.open)} <span class="muted">±${fmt(a.openSe)}</span></td>
+    <td><span class="pos">${fmt(a.plus)}</span> / <span class="neg">${fmt(a.minus)}</span></td>
+    <td>${fmt(a.exitMove, 1)} <span class="muted">(${fmt(a.exitMe)} % par toi)</span></td>
+    <td>${fmt(a.openErr, 2)}</td><td>${fmt(a.openAcc)}</td>
+    <td>${chip(a.mid)}</td><td>${fmt(a.blunders, 2)}</td>`;
+}
+
+function viewOpenings() {
+  const games = filtered();
+  const head = `<tr><th class="left">Ouverture</th><th>Parties</th><th>Score</th>
+    <th title="Variation moyenne de ton % de gain sur les ${T().OPENING_END_PLY / 2} premiers coups, ± erreur-type">Δ ouverture</th>
+    <th title="% de parties où tu sors de l'ouverture nettement mieux / nettement moins bien">+ / − %</th>
+    <th title="Coup moyen de sortie de la théorie (premier coup joué dans moins de ${T().MASTERS_MIN_GAMES} parties de maîtres ; lignes nommées en repli), et qui en sort">Sortie théorie</th>
+    <th title="Erreurs (perte ≥ ${T().MISTAKE} pts) par partie dans l'ouverture">Err. ouv./partie</th>
+    <th>Précision ouv.</th><th title="Variation moyenne de ton % de gain pendant le milieu de jeu">Δ milieu</th>
+    <th title="Gaffes par partie, misclicks exclus">Gaffes/partie</th></tr>`;
+  let html = `<p class="note">Une ouverture est jugée sur <b>Δ ouverture</b> : de combien ton % de gain a monté ou baissé pendant les
+    ${T().OPENING_END_PLY / 2} premiers coups (+10 ≈ +0,6 pion à partir de l'égalité). C'est bien moins bruité que le score, qui dépend surtout du milieu de jeu et des gaffes.
+    Le ± est l'erreur-type : un écart plus petit que 2× ce nombre n'est pas distinguable du hasard. ⚠ = moins de 20 parties. Clique sur une ligne pour voir les parties.</p>`;
+  for (const [color, title] of [["white", "Avec les Blancs"], ["black", "Avec les Noirs"]]) {
+    const mine = games.filter((g) => g.color === color);
+    html += `<h2>${title} — ${mine.length} parties</h2><table>${head}<tr class="group"><td>Total</td>${aggCells(aggregate(mine))}</tr>`;
+    const structs = groupBy(mine, (g) => g.structure);
+    for (const [st, list] of sortedGroups(structs)) {
+      html += `<tr class="group click" data-q="color=${color}&structure=${encodeURIComponent(st)}"><td>${esc(st)}</td>${aggCells(aggregate(list))}</tr>`;
+      for (const [fam, fl] of sortedGroups(groupBy(list, (g) => g.family))) {
+        html += `<tr class="sub click" data-q="color=${color}&family=${encodeURIComponent(fam)}"><td>${esc(fam)}</td>${aggCells(aggregate(fl))}</tr>`;
+      }
+    }
+    html += `</table>`;
+  }
+  $("#view").innerHTML = html;
+  document.querySelectorAll("tr[data-q]").forEach((tr) => (tr.onclick = () => (location.hash = "#/parties?" + tr.dataset.q)));
+}
+
+function groupBy(list, key) {
+  const m = new Map();
+  for (const x of list) { const k = key(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }
+  return m;
+}
+const sortedGroups = (m) => [...m.entries()].sort((a, b) => b[1].length - a[1].length);
+
+// ---------------------------------------------------------------- vue Parties
+const COLS = [
+  ["end_time", "Date", (g) => date(g.end_time), (g) => g.end_time],
+  ["time_class", "Cadence", (g) => g.time_control, (g) => g.time_class],
+  ["color", "Couleur", (g) => (g.color === "white" ? "♔" : "♚"), (g) => g.color],
+  ["opponent", "Adversaire", (g) => `${esc(g.opponent)} <span class="muted">${g.opp_elo ?? ""}</span>`, (g) => g.opp_elo],
+  ["family", "Ouverture", (g) => `<span title="${esc(g.opening)}">${esc(g.family)}</span>`, (g) => g.family],
+  ["result", "Rés.", (g) => `<span class="res-${g.result}">${{ W: "1", D: "½", L: "0" }[g.result]}</span> <span class="muted">${esc(g.reason)}</span>`, (g) => g.score],
+  ["open", "Δ ouverture", (g) => chip(g.phases.opening?.delta), (g) => g.phases.opening?.delta ?? -999],
+  ["mid", "Δ milieu", (g) => chip(g.phases.middlegame?.delta), (g) => g.phases.middlegame?.delta ?? -999],
+  ["end", "Δ finale", (g) => chip(g.phases.endgame?.delta), (g) => g.phases.endgame?.delta ?? -999],
+  ["exit", "Sortie théorie", (g) => (g.book_exit ? `${esc(g.book_exit.move)} <span class="muted">${g.book_exit.me ? "toi" : "adv."}</span>` : "–"), (g) => g.book_exit?.ply ?? 999],
+  ["oerr", "Pire erreur ouv.", (g) => worstOpening(g), (g) => -Math.max(0, ...g.opening_errors.map((e) => e.loss))],
+  ["bl", "Gaffes", (g) => { const r = realBlunders(g).length, m = misclicks(g).length; return `${r}${m ? ` <span class="muted">+${m} misclick</span>` : ""}`; }, (g) => realBlunders(g).length],
+  ["acc", "Précision", (g) => fmt(g.accuracy), (g) => g.accuracy],
+];
+
+function worstOpening(g) {
+  if (!g.opening_errors.length) return `<span class="muted">aucune</span>`;
+  const e = g.opening_errors.reduce((a, b) => (b.loss > a.loss ? b : a));
+  return `${esc(e.move)} <span class="neg">−${fmt(e.loss)}</span>`;
+}
+
+function viewGames(params) {
+  let games = filtered();
+  const f = Object.fromEntries(params.entries());
+  if (f.color) games = games.filter((g) => g.color === f.color);
+  if (f.family) games = games.filter((g) => g.family === f.family);
+  if (f.structure) games = games.filter((g) => g.structure === f.structure);
+  if (f.result) games = games.filter((g) => g.result === f.result);
+  if (f.signal) games = games.filter((g) => String(g.phases.opening?.signal) === f.signal);
+  const col = COLS.find((c) => c[0] === S.sort.key) || COLS[0];
+  games = [...games].sort((a, b) => { const x = col[3](a), y = col[3](b); return (x > y ? 1 : x < y ? -1 : 0) * S.sort.dir; });
+
+  const families = [...new Set(S.games.map((g) => g.family))].sort();
+  const sel = (name, label, opts) => `<select data-f="${name}"><option value="">${label}</option>${opts.map(([v, l]) => `<option value="${esc(v)}" ${f[name] === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  let html = `<div class="filters" style="margin-bottom:10px">
+    ${sel("color", "couleur", [["white", "Blancs"], ["black", "Noirs"]])}
+    ${sel("result", "résultat", [["W", "gagnées"], ["D", "nulles"], ["L", "perdues"]])}
+    ${sel("family", "ouverture", families.map((x) => [x, x]))}
+    ${sel("signal", "signal ouverture", [["1", "ouverture +"], ["0", "ouverture ="], ["-1", "ouverture −"]])}
+    ${f.structure ? `<span class="chip zero">${esc(f.structure)}</span>` : ""}
+    <span class="muted">${games.length} parties</span></div>`;
+  html += `<table><tr>${COLS.map((c) => `<th class="sortable ${["color", "opponent", "family", "exit", "oerr"].includes(c[0]) ? "left" : ""}" data-k="${c[0]}">${c[1]}${S.sort.key === c[0] ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
+  for (const g of games) {
+    html += `<tr class="click" data-id="${g.id}">${COLS.map((c, i) => `<td class="${i > 1 && i < 5 || i === 9 || i === 10 ? "left" : ""}">${c[2](g)}</td>`).join("")}</tr>`;
+  }
+  $("#view").innerHTML = html + "</table>";
+  document.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = "#/partie/" + tr.dataset.id)));
+  document.querySelectorAll("th[data-k]").forEach((th) => (th.onclick = () => {
+    S.sort = { key: th.dataset.k, dir: S.sort.key === th.dataset.k ? -S.sort.dir : -1 }; route();
+  }));
+  document.querySelectorAll("select[data-f]").forEach((s) => (s.onchange = () => {
+    if (s.value) params.set(s.dataset.f, s.value); else params.delete(s.dataset.f);
+    location.hash = "#/parties?" + params.toString();
+  }));
+}
+
+// ---------------------------------------------------------------- vue Temps
+function viewTime() {
+  const games = filtered().filter((g) => g.time);
+  let html = `<p class="note">Pendule en % du temps initial. Zeitnot = passer sous ${T().ZEITNOT_PCT} % du temps initial.
+    Les deux derniers tableaux comptent tes erreurs (perte ≥ ${T().MISTAKE} pts) et gaffes (≥ ${T().BLUNDER} pts) pour 100 coups, selon le temps qui te restait et le temps passé sur le coup.</p>`;
+  for (const [tc, list] of sortedGroups(groupBy(games, (g) => g.time_class))) {
+    const lostTime = list.filter((g) => g.result === "L" && g.reason === "timeout");
+    const wonTime = list.filter((g) => g.result === "W" && g.reason === "timeout");
+    const ph = (k, who) => mean(list.map((g) => g.phases[k]?.[who]));
+    html += `<h2>${esc(tc)} — ${list.length} parties</h2><div class="grid2"><div>
+      <table><tr><th class="left"></th><th>Toi</th><th>Adversaire</th></tr>
+      <tr><td>Pendule après le coup 15</td><td>${fmt(mean(list.map((g) => g.time.me_pct_15)))} %</td><td>${fmt(mean(list.map((g) => g.time.opp_pct_15)))} %</td></tr>
+      <tr><td>Pendule après le coup 30</td><td>${fmt(mean(list.map((g) => g.time.me_pct_30)))} %</td><td>${fmt(mean(list.map((g) => g.time.opp_pct_30)))} %</td></tr>
+      <tr><td>Temps moyen par coup — ouverture</td><td>${fmt(ph("opening", "my_avg_spent"), 1)} s</td><td>${fmt(ph("opening", "opp_avg_spent"), 1)} s</td></tr>
+      <tr><td>Temps moyen par coup — milieu</td><td>${fmt(ph("middlegame", "my_avg_spent"), 1)} s</td><td>${fmt(ph("middlegame", "opp_avg_spent"), 1)} s</td></tr>
+      <tr><td>Temps moyen par coup — finale</td><td>${fmt(ph("endgame", "my_avg_spent"), 1)} s</td><td>${fmt(ph("endgame", "opp_avg_spent"), 1)} s</td></tr>
+      <tr><td>Parties avec zeitnot</td><td>${fmt(pct(list.filter((g) => g.time.zeitnot).length, list.length))} %</td><td class="muted">–</td></tr>
+      <tr><td>Perdues au temps</td><td>${lostTime.length} <span class="muted">(dont ${lostTime.filter((g) => g.final_wp >= 60).length} en position gagnante)</span></td><td>${wonTime.length}</td></tr>
+      </table></div><div>${bucketTable(list, "clock", "Pendule avant le coup", [">50%", "20–50%", "10–20%", "<10%"])}
+      <br>${bucketTable(list, "spent", "Temps passé sur le coup", ["<1 s", "1–5 s", "5–15 s", ">15 s"])}</div></div>`;
+  }
+  $("#view").innerHTML = html || "<p>Pas de parties avec pendule.</p>";
+}
+
+function bucketTable(list, kind, title, keys) {
+  const tot = Object.fromEntries(keys.map((k) => [k, [0, 0, 0]]));
+  for (const g of list) for (const [k, v] of Object.entries(g.time.buckets[kind] || {})) if (tot[k]) v.forEach((x, i) => (tot[k][i] += x));
+  const all = keys.reduce((s, k) => s + tot[k][0], 0);
+  return `<table><tr><th class="left">${title}</th><th>Coups</th><th>Erreurs /100</th><th>Gaffes /100</th></tr>` +
+    keys.map((k) => `<tr><td>${k}</td><td>${tot[k][0]} <span class="muted">(${fmt(pct(tot[k][0], all))} %)</span></td>
+      <td>${fmt(pct(tot[k][1], tot[k][0]), 1)}</td><td>${fmt(pct(tot[k][2], tot[k][0]), 1)}</td></tr>`).join("") + "</table>";
+}
+
+// ---------------------------------------------------------------- vue Partie
+async function viewGame(id) {
+  const res = await fetch(`data/games/${id}.json`);
+  if (!res.ok) { $("#view").innerHTML = "<p>Partie introuvable.</p>"; return; }
+  const g = (S.game = await res.json());
+  S.ply = 0;
+  const lab = labelOf(g.id);
+  const t = T();
+  const ex = g.book_exit;
+  const masters = g.theory_source === "maîtres";
+  const exitTxt = ex
+    ? (masters
+      ? `Sortie de la théorie des maîtres au coup <a class="mv" data-ply="${ex.ply}">${esc(ex.move)}</a> ` +
+        `<span class="muted">(${ex.masters_games} partie${ex.masters_games > 1 ? "s" : ""} de maîtres, seuil ${t.MASTERS_MIN_GAMES})</span>`
+      : `Sortie des lignes répertoriées au coup <a class="mv" data-ply="${ex.ply}">${esc(ex.move)}</a>`) +
+      `, par <b>${ex.me ? "toi" : "l'adversaire"}</b>` +
+      (ex.loss >= t.INACCURACY ? ` — <span class="neg">coûte ${fmt(ex.loss)} pts</span> (meilleur : ${esc(ex.best)})` : ` — coup correct`)
+    : masters ? "Toute la partie est restée dans la théorie des maîtres." : "Toute la partie est restée dans les lignes répertoriées.";
+  const errLine = (e, mild) => `<div class="err ${mild ? "mild" : ""}"><a class="mv" data-ply="${e.ply}">${esc(e.move)}</a>
+    <span class="neg">−${fmt(e.loss)} pts</span> · meilleur : <b>${esc(e.best ?? "?")}</b> · position avant : ${fmt(e.wp_before)} %
+    ${e.spent !== null ? ` · ${fmt(e.spent, 1)} s` : ""}${e.kind ? ` <span class="kind ${e.kind}">${e.kind}</span>` : ""}`;
+
+  const blunderHtml = g.blunders.length ? g.blunders.map((b) => {
+    const mc = isMisclick(g, b);
+    const voulu = mc && b.intended ? `<div class="intended">coup voulu probable : <a class="mv" data-ply="${b.ply}"><b>${esc(b.intended.san)}</b></a>
+      <span class="muted">(aurait perdu ${fmt(b.intended.loss)} pts)</span></div>` : "";
+    return errLine(b, false) + voulu + ` <button data-mc="${b.ply}" class="${mc ? "on" : ""}">${mc ? "misclick ✓" : "c'était un misclick ?"}</button></div>`;
+  }).join("") : `<p class="muted">Aucune gaffe (perte ≥ ${t.BLUNDER} pts).</p>`;
+
+  const ph = (name, p) => `<td>${name}</td><td>${p ? chip(p.delta) : "–"}</td><td>${p ? `${fmt(p.wp_start)} → ${fmt(p.wp_end)} %` : ""}</td><td>${p ? fmt(p.accuracy) : ""}</td>`;
+  const tm = g.time;
+
+  $("#view").innerHTML = `
+  <p><a href="#/parties">← parties</a></p>
+  <div class="game">
+    <div>
+      <div class="card board-wrap"><div id="board"></div>
+        <div class="navbtns"><button data-go="first">⏮</button><button data-go="prev">◀</button><button data-go="next">▶</button><button data-go="last">⏭</button></div>
+        <div class="posinfo" id="posinfo"></div></div>
+      <div class="card"><div class="moves" id="moves"></div></div>
+    </div>
+    <div>
+      <div class="card">
+        <h3 style="margin-top:0">${g.color === "white" ? "♔" : "♚"} vs ${esc(g.opponent)} (${g.opp_elo}) ·
+          <span class="res-${g.result}">${{ W: "victoire", D: "nulle", L: "défaite" }[g.result]}</span> (${esc(g.reason)}) ·
+          ${esc(g.time_control)} · ${date(g.end_time)} · <a href="${esc(g.url)}" target="_blank">chess.com</a></h3>
+        <div><b>${esc(g.eco)} ${esc(g.opening)}</b></div>
+        <div>${exitTxt}</div>
+        <table style="margin-top:8px"><tr><th class="left">Phase</th><th>Δ % de gain</th><th>Début → fin</th><th>Ta précision</th></tr>
+          <tr>${ph("Ouverture", g.phases.opening)}</tr><tr>${ph("Milieu de jeu", g.phases.middlegame)}</tr><tr>${ph("Finale", g.phases.endgame)}</tr></table>
+      </div>
+      <div class="card chart"><div id="evalchart"></div>
+        <div class="legend">Ton % de gain. Rouge = tes gaffes, orange = tes erreurs, cercle vide = erreurs de l'adversaire. Clique pour naviguer.</div></div>
+      <div class="grid2">
+        <div class="card"><h3 style="margin-top:0">Erreurs dans l'ouverture</h3>
+          ${g.opening_errors.length ? g.opening_errors.map((e) => errLine(e, e.loss < t.MISTAKE) + "</div>").join("") : `<p class="muted">Aucune imprécision (perte ≥ ${t.INACCURACY} pts) dans les ${t.OPENING_END_PLY / 2} premiers coups.</p>`}</div>
+        <div class="card"><h3 style="margin-top:0">Grandes gaffes</h3>${blunderHtml}
+          ${g.opp_blunders.length ? `<p class="muted">Gaffes adverses : ${g.opp_blunders.map((b) => `<a class="mv" data-ply="${b.ply}">${esc(b.move)}</a>`).join(", ")}</p>` : ""}</div>
+      </div>
+      ${tm ? `<div class="card chart"><h3 style="margin-top:0">Pendule</h3><div id="clockchart"></div>
+        <div class="legend">Bleu = toi, gris = adversaire. Après le coup 15 : toi ${fmt(tm.me_pct_15)} %, adversaire ${fmt(tm.opp_pct_15)} % ·
+        minimum ${fmt(tm.min_pct)} % · plus longue réflexion : ${tm.longest ? `${fmt(tm.longest[0], 1)} s sur ${esc(tm.longest[1])}` : "–"}</div></div>` : ""}
+      <div class="card"><h3 style="margin-top:0">Note</h3><textarea id="note" placeholder="Ce que je retiens de cette partie…">${esc(lab.note)}</textarea></div>
+    </div>
+  </div>`;
+
+  renderMoves();
+  $("#note").oninput = (e) => { labelOf(g.id).note = e.target.value; saveLabels(); };
+  document.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => go(b.dataset.go)));
+  bindPlyLinks($("#view"));
+  document.querySelectorAll("[data-mc]").forEach((b) => (b.onclick = () => toggleMisclick(b.dataset.mc)));
+  updatePly();
+}
+
+function toggleMisclick(ply) {
+  const g = S.game, lab = labelOf(g.id);
+  const b = g.blunders.find((x) => String(x.ply) === String(ply)) || { ply: +ply, kind: "" };
+  lab.mc[ply] = !isMisclick(g, b);
+  saveLabels();
+  const keep = S.ply; viewGame(g.id).then(() => { S.ply = keep; updatePly(); });
+}
+
+function bindPlyLinks(root) {
+  root.querySelectorAll("[data-ply]").forEach((el) => (el.onclick = () => { S.ply = +el.dataset.ply; updatePly(); }));
+}
+
+function renderMoves() {
+  const P = S.game.positions, t = T();
+  let html = "";
+  for (let i = 0; i < P.length; i += 2) {
+    const cell = (j) => {
+      if (j >= P.length) return "<span></span>";
+      const p = P[j], sev = p.loss >= t.BLUNDER ? "b30" : p.loss >= t.MISTAKE ? "b20" : p.loss >= t.INACCURACY ? "b10" : "";
+      const mark = sev === "b30" ? "??" : sev === "b20" ? "?" : sev === "b10" ? "?!" : "";
+      return `<span class="mv ${sev} ${p.me ? "" : "opp"}" data-ply="${j + 1}">${esc(p.san)}${mark}</span>`;
+    };
+    html += `<div class="row"><span class="num">${i / 2 + 1}.</span>${cell(i)}${cell(i + 1)}</div>`;
+  }
+  $("#moves").innerHTML = html;
+  bindPlyLinks($("#moves"));
+}
+
+function go(where) {
+  const n = S.game.positions.length;
+  S.ply = { first: 0, prev: Math.max(0, S.ply - 1), next: Math.min(n, S.ply + 1), last: n }[where];
+  updatePly();
+}
+function onKey(e) {
+  if (!S.game || !location.hash.startsWith("#/partie/") || e.target.tagName === "TEXTAREA") return;
+  if (e.key === "ArrowLeft") go("prev");
+  if (e.key === "ArrowRight") go("next");
+}
+
+function updatePly() {
+  const g = S.game, i = S.ply, t = T();
+  const p = i > 0 ? g.positions[i - 1] : null;
+  const fen = p ? p.fen : g.start_fen;
+  const mcHere = p && p.intended && isMisclick(g, g.blunders.find((b) => b.ply === i) || { ply: i, kind: "" });
+  $("#board").innerHTML = boardSVG(fen, g.color === "black", p?.uci, mcHere ? p.intended.uci : null);
+  document.querySelectorAll("#moves .mv").forEach((el) => el.classList.toggle("cur", +el.dataset.ply === i));
+  const cur = document.querySelector("#moves .mv.cur"); if (cur) cur.scrollIntoView({ block: "nearest" });
+
+  const next = g.positions[i];
+  let info = "Position initiale.";
+  if (p) {
+    const myCp = (g.color === "white" ? 1 : -1) * p.cp / 100;
+    info = `<b>${esc(p.label)}</b> (${p.me ? "toi" : "adversaire"}) · éval pour toi <b>${signed(myCp, 1)}</b> · ton % de gain ${fmt(p.wp)}`;
+    if (p.loss >= t.INACCURACY) info += `<br><span class="neg">perte ${fmt(p.loss)} pts</span> · meilleur coup : <b>${esc(p.best)}</b>`;
+    if (p.spent !== null) info += `<br>${fmt(p.spent, 1)} s sur ce coup · pendule ${clockStr(p.clock)}`;
+    if (p.me && p.loss >= t.MISTAKE) {
+      const mc = isMisclick(g, g.blunders.find((b) => b.ply === i) || { ply: i, kind: "" });
+      if (mc && p.intended) info += `<br>coup voulu probable : <b>${esc(p.intended.san)}</b> <span class="muted">(−${fmt(p.intended.loss)} pts)</span>`;
+      info += ` <button data-mc="${i}" class="${mc ? "on" : ""}">${mc ? "misclick ✓" : "marquer misclick"}</button>`;
+    }
+  }
+  if (next?.best) info += `<br><span class="muted">Meilleur coup ici : ${esc(next.best)}</span>`;
+  $("#posinfo").innerHTML = info;
+  $("#posinfo").querySelectorAll("[data-mc]").forEach((b) => (b.onclick = () => toggleMisclick(b.dataset.mc)));
+
+  $("#evalchart").innerHTML = evalChart(g, i);
+  $("#evalchart svg").onclick = (e) => chartClick(e, g.positions.length);
+  if (g.time && $("#clockchart")) {
+    $("#clockchart").innerHTML = clockChart(g, i);
+    $("#clockchart svg").onclick = (e) => chartClick(e, g.positions.length);
+  }
+}
+
+// ---------------------------------------------------------------- dessins SVG
+const W = 760, PAD = 6;
+const xOf = (i, n) => PAD + (i * (W - 2 * PAD)) / Math.max(1, n);
+
+function chartClick(e, n) {
+  const r = e.currentTarget.getBoundingClientRect();
+  const x = ((e.clientX - r.left) / r.width) * W;
+  S.ply = Math.max(0, Math.min(n, Math.round(((x - PAD) / (W - 2 * PAD)) * n)));
+  updatePly();
+}
+
+function vline(x, H, label, color) {
+  return `<line x1="${x}" x2="${x}" y1="0" y2="${H}" stroke="${color}" stroke-dasharray="4 3"/>` +
+    `<text x="${x + 3}" y="11" font-size="10" fill="${color}">${label}</text>`;
+}
+
+function evalChart(g, cur) {
+  const H = 170, P = g.positions, n = P.length, t = T();
+  const y = (wp) => H - (wp / 100) * H;
+  const pts = [[0, g.wp0], ...P.map((p, k) => [k + 1, p.wp])];
+  const line = pts.map(([i, w]) => `${xOf(i, n).toFixed(1)},${y(w).toFixed(1)}`).join(" ");
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">`;
+  s += `<rect width="${W}" height="${H / 2}" fill="#eef7f1"/><rect y="${H / 2}" width="${W}" height="${H / 2}" fill="#fbefed"/>`;
+  s += `<line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="#bbb"/>`;
+  s += `<polygon points="${xOf(0, n)},${H / 2} ${line} ${xOf(n, n)},${H / 2}" fill="#3b5bdb22"/>`;
+  s += `<polyline points="${line}" fill="none" stroke="#3b5bdb" stroke-width="2"/>`;
+  if (g.book_exit) s += vline(xOf(g.book_exit.ply, n), H, "théorie", "#3b5bdb");
+  if (g.opening_end < n) s += vline(xOf(g.opening_end, n), H, "fin ouverture", "#777");
+  if (g.endgame_ply) s += vline(xOf(g.endgame_ply, n), H, "finale", "#777");
+  P.forEach((p, k) => {
+    if (p.loss < t.MISTAKE) return;
+    const color = p.loss >= t.BLUNDER ? "#c0392b" : "#e67e22";
+    const cx = xOf(k + 1, n), cy = y(p.wp);
+    s += p.me ? `<circle cx="${cx}" cy="${cy}" r="4.5" fill="${color}"/>` : `<circle cx="${cx}" cy="${cy}" r="4" fill="#fff" stroke="${color}" stroke-width="1.5"/>`;
+  });
+  s += `<line x1="${xOf(cur, n)}" x2="${xOf(cur, n)}" y1="0" y2="${H}" stroke="#1d1d1f" stroke-width="1.5"/>`;
+  return s + "</svg>";
+}
+
+function clockChart(g, cur) {
+  const H = 120, P = g.positions, n = P.length, base = g.time.base;
+  const y = (c) => H - (Math.min(c, base) / base) * (H - 4);
+  const series = (me) => P.map((p, k) => (p.me === me && p.clock !== null ? `${xOf(k + 1, n).toFixed(1)},${y(p.clock).toFixed(1)}` : null)).filter(Boolean).join(" ");
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg"><rect width="${W}" height="${H}" fill="#faf9f7"/>`;
+  const z = y(base * (T().ZEITNOT_PCT / 100));
+  s += `<rect y="${z}" width="${W}" height="${H - z}" fill="#fff3e0"/>`;
+  s += `<polyline points="${series(false)}" fill="none" stroke="#999" stroke-width="1.5"/>`;
+  s += `<polyline points="${series(true)}" fill="none" stroke="#3b5bdb" stroke-width="2"/>`;
+  s += `<line x1="${xOf(cur, n)}" x2="${xOf(cur, n)}" y1="0" y2="${H}" stroke="#1d1d1f" stroke-width="1.5"/>`;
+  return s + "</svg>";
+}
+
+const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+function boardSVG(fen, flip, lastUci, ghostUci) {
+  const sz = 45, files = "abcdefgh";
+  const hl = lastUci ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : [];
+  let s = `<svg viewBox="0 0 ${8 * sz} ${8 * sz}" xmlns="http://www.w3.org/2000/svg" font-family="'DejaVu Sans','Segoe UI Symbol','Apple Symbols',serif">`;
+  let pieces = "";
+  fen.split(" ")[0].split("/").forEach((row, r) => {
+    let f = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) { f += +ch; continue; }
+      drawPiece(ch, f, r); f++;
+    }
+  });
+  function pos(f, r) { return flip ? [(7 - f) * sz, (7 - r) * sz] : [f * sz, r * sz]; }
+  function drawPiece(ch, f, r) {
+    const [x, y] = pos(f, r), white = ch === ch.toUpperCase();
+    pieces += `<text x="${x + sz / 2}" y="${y + sz / 2 + 2}" font-size="38" text-anchor="middle" dominant-baseline="central"
+      fill="${white ? "#fff" : "#111"}" stroke="${white ? "#111" : "#111"}" stroke-width="${white ? 1.2 : 0.4}" paint-order="stroke">${GLYPH[ch.toLowerCase()]}︎</text>`;
+  }
+  let squares = "";
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const [x, y] = pos(f, r), name = files[f] + (8 - r), light = (r + f) % 2 === 0;
+    const color = hl.includes(name) ? (light ? "#f5e97a" : "#d9c64a") : light ? "#f0d9b5" : "#b58863";
+    squares += `<rect x="${x}" y="${y}" width="${sz}" height="${sz}" fill="${color}"/>`;
+    if ((flip ? 7 - r : r) === 7) squares += `<text x="${x + sz - 4}" y="${y + sz - 3}" font-size="9" text-anchor="end" fill="${light ? "#b58863" : "#f0d9b5"}">${files[f]}</text>`;
+    if ((flip ? 7 - f : f) === 0) squares += `<text x="${x + 2}" y="${y + 10}" font-size="9" fill="${light ? "#b58863" : "#f0d9b5"}">${8 - r}</text>`;
+  }
+  let ghost = "";
+  if (ghostUci) {  // coup voulu (misclick) : case cible entourée en vert
+    const f = files.indexOf(ghostUci[2]), r = 8 - +ghostUci[3], [x, y] = pos(f, r);
+    ghost = `<rect x="${x + 2}" y="${y + 2}" width="${sz - 4}" height="${sz - 4}" fill="none" stroke="#2b8a3e" stroke-width="4"><title>coup voulu</title></rect>`;
+  }
+  return s + squares + pieces + ghost + "</svg>";
+}
+
+init();
