@@ -8,6 +8,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 - `pipeline/fetch.py` : API chess.com, cache dans `data/raw/`.
 - `pipeline/analyze.py` : Stockfish. Une analyse par partie dans `data/analysis/<id>.json`, avec les clés `cp`, `best` et `near` (coups voisins pour le misclick).
 - `pipeline/report.py` : rapport de partie (erreurs, phases, misclick, sortie de théorie).
+- `pipeline/story.py` : résumé façon chess.com (genre de partie, étiquettes, récit par phase, moment décisif), lu sur la courbe de % de gain. Clé `story` des résumés et du détail.
 - `pipeline/masters.py` : explorateur lichess masters, cache dans `data/masters.json`. La sortie de théorie est le premier coup présent dans moins de 5 parties de maîtres.
 - `pipeline/played.py` : premiers coups (15) de toutes les parties, analysées ou non, dans `site/data/played.json`. Sert à l'explorateur « Tes parties » et à « Ce que tu joues vraiment » (répertoire détecté).
 - `pipeline/openings.py` et `pipeline/openings/` : lignes nommées, utilisées en repli.

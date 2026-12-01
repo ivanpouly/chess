@@ -102,3 +102,14 @@ table.expl td, table.expl th { padding: 3px 6px; } .warn { color: #b35c00; }
 .tree li { margin: 3px 0; } .tree .mv { cursor: pointer; } .tree .mv.online { font-weight: 700; color: #3b5bdb; }
 .tree button.del { border: none; background: none; color: #bbb; cursor: pointer; padding: 0 2px; } .tree button.del:hover { color: #b3261e; }
 .small { font-size: 12px; } h4 { margin: 0 0 6px; }
+
+/* résumé de partie (pipeline/story.py) */
+.story h3 { font-size: 17px; }
+.story .tags { margin: 4px 0 8px; }
+.tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 10px; background: #eeeeee; color: #444; margin: 0 4px 4px 0; }
+.tag.t-gaffe, .tag.t-temps { background: #fbe5e2; color: var(--neg); }
+.tag.t-propre { background: #e3f3e9; color: var(--pos); }
+.tag.t-rebondissements, .tag.t-tranchee { background: #fff3e0; color: #e65100; }
+.tag.t-phase { background: #e8eefc; color: #2f55c8; }
+.story .phases { margin: 0 0 8px; padding-left: 18px; }
+.story .phases li { margin: 3px 0; }

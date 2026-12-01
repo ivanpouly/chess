@@ -11,6 +11,7 @@ import math
 import chess
 import chess.pgn
 
+from pipeline import story as story_mod
 from pipeline.openings import family_of
 
 DRAW_CODES = {"agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"}
@@ -292,6 +293,8 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
                            default=None),
         }
 
+    story = story_mod.build(wp, plies, result, reason, open_end, end_start, endgame_ply is not None, cfg)
+
     summary = {
         "id": gid, "url": raw["url"], "end_time": raw.get("end_time"),
         "time_class": raw.get("time_class"), "time_control": raw.get("time_control"),
@@ -311,9 +314,11 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
         "final_wp": round(wp[-1], 1),
         "time": time_stats,
         "depth": analysis.get("depth"),
+        "story": {k: story[k] for k in ("type", "headline", "tags")},
     }
     detail = dict(summary, start_fen=game.board().fen(), positions=plies,
-                  wp0=round(wp[0], 1), endgame_ply=endgame_ply, opening_end=open_end)
+                  wp0=round(wp[0], 1), endgame_ply=endgame_ply, opening_end=open_end,
+                  story=story)
     return summary, detail
 
 

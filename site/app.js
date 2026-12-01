@@ -171,6 +171,20 @@ function groupBy(list, key) {
 const sortedGroups = (m) => [...m.entries()].sort((a, b) => b[1].length - a[1].length);
 
 // ---------------------------------------------------------------- vue Parties
+// Genre de partie (pipeline/story.py) : libellé court pour la liste et le filtre.
+const STORY_TYPES = {
+  domination: "Domination", serree: "Serrée", retournement: "Retournement", remontee: "Remontée / gâchée",
+  montagnes: "Montagnes russes", nulle: "Nulle", rebondissements: "Nulle à rebondissements",
+  gachee: "Nulle (gain laissé)", sauvee: "Nulle sauvée",
+};
+const storyLabel = (g) => {
+  const st = g.story; if (!st) return "–";
+  if (st.type === "domination") return g.result === "W" ? "Domination" : "Dominé";
+  if (st.type === "remontee") return g.result === "W" ? "Remontée" : "Victoire gâchée";
+  return STORY_TYPES[st.type] || st.type;
+};
+const storyTags = (st) => (st && st.tags.length ? st.tags.map((t) => `<span class="tag t-${esc(t.k.split("-")[0])}">${esc(t.t)}</span>`).join(" ") : "");
+
 const COLS = [
   ["end_time", "Date", (g) => date(g.end_time), (g) => g.end_time],
   ["time_class", "Cadence", (g) => g.time_control, (g) => g.time_class],
@@ -178,6 +192,7 @@ const COLS = [
   ["opponent", "Adversaire", (g) => `${esc(g.opponent)} <span class="muted">${g.opp_elo ?? ""}</span>`, (g) => g.opp_elo],
   ["family", "Ouverture", (g) => `<span title="${esc(g.opening)}">${esc(g.family)}</span>`, (g) => g.family],
   ["result", "Rés.", (g) => `<span class="res-${g.result}">${{ W: "1", D: "½", L: "0" }[g.result]}</span> <span class="muted">${esc(g.reason)}</span>`, (g) => g.score],
+  ["story", "Genre", (g) => `<span title="${esc(g.story?.headline ?? "")}">${esc(storyLabel(g))}</span>`, (g) => storyLabel(g)],
   ["open", "Δ ouverture", (g) => chip(g.phases.opening?.delta), (g) => g.phases.opening?.delta ?? -999],
   ["mid", "Δ milieu", (g) => chip(g.phases.middlegame?.delta), (g) => g.phases.middlegame?.delta ?? -999],
   ["end", "Δ finale", (g) => chip(g.phases.endgame?.delta), (g) => g.phases.endgame?.delta ?? -999],
@@ -201,6 +216,7 @@ function viewGames(params) {
   if (f.opening) games = games.filter((g) => g.opening === f.opening);
   if (f.structure) games = games.filter((g) => g.structure === f.structure);
   if (f.result) games = games.filter((g) => g.result === f.result);
+  if (f.story) games = games.filter((g) => storyLabel(g) === f.story);
   if (f.signal) games = games.filter((g) => String(g.phases.opening?.signal) === f.signal);
   const col = COLS.find((c) => c[0] === S.sort.key) || COLS[0];
   games = [...games].sort((a, b) => { const x = col[3](a), y = col[3](b); return (x > y ? 1 : x < y ? -1 : 0) * S.sort.dir; });
@@ -211,13 +227,14 @@ function viewGames(params) {
     ${sel("color", "couleur", [["white", "Blancs"], ["black", "Noirs"]])}
     ${sel("result", "résultat", [["W", "gagnées"], ["D", "nulles"], ["L", "perdues"]])}
     ${sel("family", "ouverture", families.map((x) => [x, x]))}
+    ${sel("story", "genre", [...new Set(S.games.map(storyLabel))].sort().map((x) => [x, x]))}
     ${sel("signal", "signal ouverture", [["1", "ouverture +"], ["0", "ouverture ="], ["-1", "ouverture −"]])}
     ${f.structure ? `<span class="chip zero">${esc(f.structure)}</span>` : ""}
     ${f.opening ? `<span class="chip zero">${esc(f.opening)}</span>` : ""}
     <span class="muted">${games.length} parties</span></div>`;
-  html += `<table><tr>${COLS.map((c) => `<th class="sortable ${["color", "opponent", "family", "exit", "oerr"].includes(c[0]) ? "left" : ""}" data-k="${c[0]}">${c[1]}${S.sort.key === c[0] ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
+  html += `<table><tr>${COLS.map((c) => `<th class="sortable ${["color", "opponent", "family", "story", "exit", "oerr"].includes(c[0]) ? "left" : ""}" data-k="${c[0]}">${c[1]}${S.sort.key === c[0] ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
   for (const g of games) {
-    html += `<tr class="click" data-id="${g.id}">${COLS.map((c, i) => `<td class="${i > 1 && i < 5 || i === 9 || i === 10 ? "left" : ""}">${c[2](g)}</td>`).join("")}</tr>`;
+    html += `<tr class="click" data-id="${g.id}">${COLS.map((c, i) => `<td class="${["color", "opponent", "family", "story", "exit", "oerr"].includes(c[0]) ? "left" : ""}">${c[2](g)}</td>`).join("")}</tr>`;
   }
   $("#view").innerHTML = html + "</table>";
   document.querySelectorAll("tr[data-id]").forEach((tr) => (tr.onclick = () => (location.hash = "#/partie/" + tr.dataset.id)));
@@ -386,6 +403,20 @@ async function viewGame(id) {
     return errLine(b, false) + voulu + ` <button data-mc="${b.ply}" class="${mc ? "on" : ""}">${mc ? "misclick ✓" : "c'était un misclick ?"}</button></div>`;
   }).join("") : `<p class="muted">Aucune gaffe (perte ≥ ${t.BLUNDER} pts).</p>`;
 
+  const st = g.story;
+  const PH = { opening: "Ouverture", middlegame: "Milieu de jeu", endgame: "Finale" };
+  const plyRange = (p) => `<span class="muted">coups ${Math.floor(p.start / 2) + 1}–${Math.ceil(p.end / 2)}</span>`;
+  const storyHtml = st ? `<div class="card story">
+      <h3 style="margin-top:0">${esc(st.headline)}</h3>
+      ${st.tags.length ? `<div class="tags">${storyTags(st)}</div>` : ""}
+      <ul class="phases">${st.phases.map((p) => `<li><b>${PH[p.phase]}</b> ${plyRange(p)} : ${esc(p.text)}${p.ply ? ` <a class="mv" data-ply="${p.ply}">voir</a>` : ""}</li>`).join("")}</ul>
+      ${st.moment ? `<p>Moment décisif : <a class="mv" data-ply="${st.moment.ply}"><b>${esc(st.moment.move)}</b></a>
+        (${st.moment.me ? "ton coup" : "coup adverse"}${st.moment.loss >= t.INACCURACY ? `, −${fmt(st.moment.loss)} pts${st.moment.best ? `, il fallait ${esc(st.moment.best)}` : ""}` : ""}) ;
+        après lui, ${g.result === "W" ? "tu" : "l'adversaire"} ne repasse${g.result === "W" ? "s" : ""} plus sous 60 % de gain.</p>`
+        : g.result !== "D" ? `<p class="muted">Pas de moment décisif net : la partie s'est terminée avant que l'éval ne départage clairement (temps, abandon).</p>` : ""}
+      <p class="muted small">Erreurs (≥ ${t.MISTAKE} pts) : toi ${st.mistakes[0]}, adversaire ${st.mistakes[1]} · renversements d'avantage : ${st.swings}</p>
+    </div>` : "";
+
   const ph = (name, p) => `<td>${name}</td><td>${p ? chip(p.delta) : "–"}</td><td>${p ? `${fmt(p.wp_start)} → ${fmt(p.wp_end)} %` : ""}</td><td>${p ? fmt(p.accuracy) : ""}</td>`;
   const tm = g.time;
 
@@ -409,6 +440,7 @@ async function viewGame(id) {
         <table style="margin-top:8px"><tr><th class="left">Phase</th><th>Δ % de gain</th><th>Début → fin</th><th>Ta précision</th></tr>
           <tr>${ph("Ouverture", g.phases.opening)}</tr><tr>${ph("Milieu de jeu", g.phases.middlegame)}</tr><tr>${ph("Finale", g.phases.endgame)}</tr></table>
       </div>
+      ${storyHtml}
       <div class="card chart"><div id="evalchart"></div>
         <div class="legend">Ton % de gain. Rouge = tes gaffes, orange = tes erreurs, cercle vide = erreurs de l'adversaire. Clique pour naviguer.</div></div>
       <div class="grid2">
