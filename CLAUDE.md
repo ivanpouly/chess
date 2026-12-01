@@ -1,0 +1,49 @@
+# Analyse de parties chess.com : DaoudaPrime67
+
+Outil perso, en français : un pipeline Python analyse les parties avec Stockfish et génère un site statique (GitHub Pages). Le dépôt est `ivanpouly/chess` (public) et le site est https://ivanpouly.github.io/chess/. Le détail des méthodes est dans README.md.
+
+## Structure
+- `config.py` : tous les seuils (win%, gaffes, misclick, théorie). Les pertes sont en points de win% (formule lichess), pas en centipions.
+- `run.py` : point d'entrée. Récupère les parties, les analyse, puis génère `site/data/`.
+- `pipeline/fetch.py` : API chess.com, cache dans `data/raw/`.
+- `pipeline/analyze.py` : Stockfish. Une analyse par partie dans `data/analysis/<id>.json`, avec les clés `cp`, `best` et `near` (coups voisins pour le misclick).
+- `pipeline/report.py` : rapport de partie (erreurs, phases, misclick, sortie de théorie).
+- `pipeline/masters.py` : explorateur lichess masters, cache dans `data/masters.json`. La sortie de théorie est le premier coup présent dans moins de 5 parties de maîtres.
+- `pipeline/openings.py` et `pipeline/openings/` : lignes nommées, utilisées en repli.
+- `site/` : HTML/JS sans build ni framework.
+  - `app.js` : routes `#/…`, vues Parties, Partie et Répertoire (statistiques). Fournit les globales `S`, `esc`, `fmt`, `signed` et `filtered`.
+  - `builder.js` (module ES) : onglet Construire.
+    - Échiquier interactif.
+    - Explorateur masters.
+    - Éval : cloud eval lichess d'abord, sinon Stockfish WASM local.
+    - Répertoire stocké en localStorage (`chess-repertoire-v1`) ; la base vient de `site/data/repertoire.json`.
+    - Verdict par ligne.
+  - `vendor/` : chess.js, Stockfish 19 lite single-thread et les pièces cburnett. Garder les fichiers de licence.
+
+## Commandes
+- Analyse et site : `python3 run.py --max-minutes 5`. Options : `--no-masters` et `--masters-minutes N`.
+- Voir le site en local : `cd site && python3 -m http.server 8000`, puis http://localhost:8000.
+- Python 3.9 système, python-chess 1.11.2, Stockfish dans `/opt/homebrew/bin/stockfish`.
+
+## Déploiement
+- `.github/workflows/update.yml` tourne la nuit et à la demande (`gh workflow run update.yml`).
+- Il analyse environ 4 h 30 par lancement, à environ 8 s par partie. Tout l'historique prend environ 33 h, réparties sur plusieurs nuits.
+- Il commite seulement `data/`, puis publie `site/` sur Pages.
+
+## Pièges
+- Ne jamais versionner `site/data/games.json` ni `site/data/games/` (environ 350 Mo, gitignorés). `labels.json` et `repertoire.json` restent versionnés.
+- Le workflow pousse des commits « Mise à jour des parties ». Lancer `git pull --rebase` avant de pousser.
+- Ne jamais mettre `LICHESS_TOKEN` côté site, car le site est public. Le token sert seulement au pipeline, via le secret GitHub. Le secret n'est pas encore configuré.
+- L'explorateur lichess des joueurs exige une authentification (401). L'explorateur masters et le cloud eval marchent sans token, avec CORS ouvert.
+- Le cloud eval lichess écrit le roque roi→tour (e1h1) : il faut le convertir.
+- Pièces : seulement des jeux sous licence libre (lichess). Ceux de chess.com sont propriétaires.
+- Test navigateur : Chrome headless a une largeur minimale de fenêtre de 500 px. Pour le mobile, émuler via CDP.
+
+## Idées en attente
+1. Entraînement sur le répertoire, par répétition espacée.
+2. Écarts au répertoire dans les vraies parties.
+3. Coups populaires au niveau du joueur (explorateur lichess filtré par Elo, interrogé côté pipeline avec le token).
+4. Exercices tirés des gaffes réfléchies.
+5. Courbes de progression, conversion des positions gagnantes, gestion du temps.
+6. Choix de la pièce à la promotion (aujourd'hui toujours dame).
+7. Sauvegarde du répertoire dans le dépôt.
