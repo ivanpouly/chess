@@ -48,6 +48,9 @@ jobs:
           git config user.email "github-actions@users.noreply.github.com"
           git add data
           git diff --cached --quiet || git commit -m "Mise à jour des parties"
+          # si main a bougé pendant le lancement (push, autre lancement), rejouer notre commit par-dessus ;
+          # en cas de conflit sur un cache, notre version gagne (au pire quelques entrées de cache perdues)
+          git pull --rebase -X theirs origin main
           git push
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
