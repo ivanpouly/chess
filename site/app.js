@@ -562,7 +562,6 @@ function clockChart(g, cur) {
   return s + "</svg>";
 }
 
-const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 function boardSVG(fen, flip, lastUci, ghostUci) {
   const sz = 45, files = "abcdefgh";
   const hl = lastUci ? [lastUci.slice(0, 2), lastUci.slice(2, 4)] : [];
@@ -577,14 +576,13 @@ function boardSVG(fen, flip, lastUci, ghostUci) {
   });
   function pos(f, r) { return flip ? [(7 - f) * sz, (7 - r) * sz] : [f * sz, r * sz]; }
   function drawPiece(ch, f, r) {
-    const [x, y] = pos(f, r), white = ch === ch.toUpperCase();
-    pieces += `<text x="${x + sz / 2}" y="${y + sz / 2 + 2}" font-size="38" text-anchor="middle" dominant-baseline="central"
-      fill="${white ? "#fff" : "#111"}" stroke="${white ? "#111" : "#111"}" stroke-width="${white ? 1.2 : 0.4}" paint-order="stroke">${GLYPH[ch.toLowerCase()]}︎</text>`;
+    const [x, y] = pos(f, r), color = ch === ch.toUpperCase() ? "w" : "b";
+    pieces += `<image href="vendor/pieces/cburnett/${color}${ch.toUpperCase()}.svg" x="${x}" y="${y}" width="${sz}" height="${sz}"/>`;
   }
   let squares = "";
   for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
     const [x, y] = pos(f, r), name = files[f] + (8 - r), light = (r + f) % 2 === 0;
-    const color = hl.includes(name) ? (light ? "#f5e97a" : "#d9c64a") : light ? "#f0d9b5" : "#b58863";
+    const color = hl.includes(name) ? (light ? "#cdd26a" : "#aaa23a") : light ? "#f0d9b5" : "#b58863";
     squares += `<rect x="${x}" y="${y}" width="${sz}" height="${sz}" fill="${color}"/>`;
     if ((flip ? 7 - r : r) === 7) squares += `<text x="${x + sz - 4}" y="${y + sz - 3}" font-size="9" text-anchor="end" fill="${light ? "#b58863" : "#f0d9b5"}">${files[f]}</text>`;
     if ((flip ? 7 - f : f) === 0) squares += `<text x="${x + 2}" y="${y + 10}" font-size="9" fill="${light ? "#b58863" : "#f0d9b5"}">${8 - r}</text>`;

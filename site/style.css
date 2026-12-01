@@ -42,7 +42,9 @@ tr.click:hover td { background: #eef2ff; }
 
 /* Vue d'une partie */
 .game { display: grid; grid-template-columns: 380px 1fr; gap: 20px; align-items: start; }
-@media (max-width: 900px) { .game { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .game { grid-template-columns: minmax(0, 1fr); } }
+.game > div, .grid2 > div { min-width: 0; }
+.card { overflow-x: auto; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 14px; }
 .board-wrap svg { display: block; width: 100%; height: auto; border-radius: 4px; }
 .navbtns { display: flex; gap: 6px; margin: 8px 0; }
@@ -68,23 +70,23 @@ tr.click:hover td { background: #eef2ff; }
 .posinfo { font-size: 13px; min-height: 40px; }
 textarea { width: 100%; min-height: 60px; font: inherit; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-@media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
 .intended { margin: 2px 0 4px 14px; color: #2b8a3e; }
 table.rep td { white-space: nowrap; }
 table.rep td.left { white-space: normal; min-width: 180px; }
 tr.phase-head th { font-size: 11px; color: #888; font-weight: normal; text-align: center; border-bottom: 1px solid #ddd; }
 
 /* --- Construire --- */
-.iboard { display: grid; grid-template-columns: repeat(8, 1fr); aspect-ratio: 1; width: 100%; max-width: 420px; user-select: none; touch-action: none; border-radius: 4px; overflow: hidden; }
-.iboard .sq { position: relative; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.iboard { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr); aspect-ratio: 1 / 1; width: 100%; max-width: 440px; user-select: none; touch-action: none; border-radius: 3px; overflow: hidden; box-shadow: 0 2px 8px #0002; }
+.iboard .sq { position: relative; aspect-ratio: 1 / 1; min-width: 0; min-height: 0; cursor: pointer; }
 .iboard .light { background: #f0d9b5; } .iboard .dark { background: #b58863; }
-.iboard .last.light { background: #f5e97a; } .iboard .last.dark { background: #d9c64a; }
-.iboard .sel { box-shadow: inset 0 0 0 3px #3b5bdb; }
-.iboard .target::after { content: ""; position: absolute; width: 26%; height: 26%; border-radius: 50%; background: #0003; }
-.iboard .target.cap::after { width: 86%; height: 86%; background: none; border: 4px solid #0003; }
-.iboard .pc { font-size: min(9.5vw, 40px); line-height: 1; font-family: 'DejaVu Sans','Segoe UI Symbol','Apple Symbols',serif; pointer-events: none; }
-.iboard .pc.w { color: #fff; -webkit-text-stroke: 1.2px #111; } .iboard .pc.b { color: #111; }
-.iboard i { position: absolute; font-style: normal; font-size: 9px; opacity: .7; pointer-events: none; }
+.iboard .last.light { background: #cdd26a; } .iboard .last.dark { background: #aaa23a; }
+.iboard .sel.light { background: #829769; } .iboard .sel.dark { background: #646f40; }
+.iboard .target::after { content: ""; position: absolute; left: 37%; top: 37%; width: 26%; height: 26%; border-radius: 50%; background: #14551e55; }
+.iboard .target.cap::after { left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; background: radial-gradient(transparent 0%, transparent 79%, #14551e55 80%); }
+.iboard .pc { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.iboard i { position: absolute; font-style: normal; font-size: 10px; font-weight: 600; pointer-events: none; z-index: 2; }
+.iboard .light i { color: #b58863; } .iboard .dark i { color: #f0d9b5; }
 .iboard i.rk { top: 2px; left: 3px; } .iboard i.fl { bottom: 1px; right: 3px; }
 .bline { line-height: 1.9; } .bline .mv.future { opacity: .45; } .bline .mv.cur { background: #3b5bdb; color: #fff; border-radius: 3px; padding: 0 3px; }
 .actions { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }

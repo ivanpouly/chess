@@ -1,0 +1,3 @@
+Pièces « cburnett » : Colin M.L. Burnett (https://en.wikipedia.org/wiki/User:Cburnett),
+telles que distribuées par lichess (github.com/lichess-org/lila, public/piece/cburnett).
+Licence : GPLv2 ou ultérieure — https://www.gnu.org/licenses/gpl-2.0.txt

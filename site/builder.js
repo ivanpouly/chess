@@ -271,7 +271,7 @@ async function checkLine() {
 }
 
 // ------------------------------------------------------------------ dessin
-const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+const pieceSrc = (p) => `vendor/pieces/cburnett/${p.color}${p.type.toUpperCase()}.svg`;
 
 function drawBoard() {
   const c = gameAt(B.cur), flip = B.color === "black";
@@ -284,7 +284,7 @@ function drawBoard() {
     const cls = ["sq", light ? "light" : "dark", last && (sq === last.from || sq === last.to) ? "last" : "",
       sq === B.sel ? "sel" : "", targets.includes(sq) ? (p ? "target cap" : "target") : ""].join(" ");
     const coord = (f === 0 ? `<i class="rk">${rank}</i>` : "") + (r === 7 ? `<i class="fl">${"abcdefgh"[file]}</i>` : "");
-    html += `<div class="${cls}" data-sq="${sq}">${coord}${p ? `<span class="pc ${p.color}">${GLYPH[p.type]}︎</span>` : ""}</div>`;
+    html += `<div class="${cls}" data-sq="${sq}">${coord}${p ? `<img class="pc" src="${pieceSrc(p)}" alt="" draggable="false">` : ""}</div>`;
   }
   q("#bboard").innerHTML = html;
 }

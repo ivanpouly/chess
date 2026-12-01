@@ -61,7 +61,7 @@ pipeline/masters.py    explorateur lichess masters, cache par position
 pipeline/report.py     calcul des erreurs, phases, théorie, temps
 site/                  le site (HTML + JS)
 site/builder.js        Construire (répertoire interactif)
-site/vendor/           chess.js (BSD-2) et Stockfish 19 lite WASM (GPL-3), licences à côté
+site/vendor/           chess.js (BSD-2), Stockfish 19 lite WASM (GPL-3), pièces cburnett de lichess (GPLv2+), licences à côté
 data/raw/              parties brutes par mois
 data/analysis/         cache des analyses moteur (+ coups voisins des misclicks)
 data/masters.json      cache de l'explorateur masters
