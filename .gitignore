@@ -4,3 +4,4 @@ __pycache__/
 # généré par run.py à chaque lancement (labels.json, lui, est versionné)
 site/data/games.json
 site/data/games/
+site/data/played.json

@@ -9,6 +9,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 - `pipeline/analyze.py` : Stockfish. Une analyse par partie dans `data/analysis/<id>.json`, avec les clés `cp`, `best` et `near` (coups voisins pour le misclick).
 - `pipeline/report.py` : rapport de partie (erreurs, phases, misclick, sortie de théorie).
 - `pipeline/masters.py` : explorateur lichess masters, cache dans `data/masters.json`. La sortie de théorie est le premier coup présent dans moins de 5 parties de maîtres.
+- `pipeline/played.py` : premiers coups (15) de toutes les parties, analysées ou non, dans `site/data/played.json`. Sert à l'explorateur « Tes parties » et à « Ce que tu joues vraiment » (répertoire détecté).
 - `pipeline/openings.py` et `pipeline/openings/` : lignes nommées, utilisées en repli.
 - `site/` : HTML/JS sans build ni framework.
   - `app.js` : routes `#/…`, vues Parties, Partie et Répertoire (statistiques). Fournit les globales `S`, `esc`, `fmt`, `signed` et `filtered`.
@@ -31,7 +32,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 - Il commite seulement `data/`, puis publie `site/` sur Pages.
 
 ## Pièges
-- Ne jamais versionner `site/data/games.json` ni `site/data/games/` (environ 350 Mo, gitignorés). `labels.json` et `repertoire.json` restent versionnés.
+- Ne jamais versionner `site/data/games.json`, `site/data/games/` (environ 350 Mo) ni `site/data/played.json` : ils sont gitignorés. `labels.json` et `repertoire.json` restent versionnés.
 - Le workflow pousse des commits « Mise à jour des parties ». Lancer `git pull --rebase` avant de pousser.
 - Ne jamais mettre `LICHESS_TOKEN` côté site, car le site est public. Le token sert seulement au pipeline, via le secret GitHub. Le secret n'est pas encore configuré.
 - L'explorateur lichess des joueurs exige une authentification (401). L'explorateur masters et le cloud eval marchent sans token, avec CORS ouvert.

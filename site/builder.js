@@ -21,6 +21,8 @@ const B = {
   color: "white", line: [], cur: 0, sel: null, dragFrom: null,
   rep: { white: { m: {} }, black: { m: {} } },
   check: null, checkGen: 0, posGen: 0, loaded: false,
+  played: null,  // premiers coups de toutes tes parties (data/played.json), analysées ou non
+  detect: { since: null, min: 5, share: 20 },
 };
 const q = (sel) => document.querySelector(sel);
 const th = () => S.meta.thresholds || {};
@@ -121,12 +123,32 @@ async function masters(fen) {
   } catch (e) { return null; }
 }
 
+// Tes parties selon les filtres du haut (cadence, depuis, classées). Toutes les parties si
+// data/played.json existe, sinon seulement les parties analysées.
+function myGames(sinceOverride) {
+  if (!B.played) return filtered();
+  const tc = document.querySelector("#f-tc").value, rated = document.querySelector("#f-rated").checked;
+  const since = sinceOverride !== undefined ? sinceOverride : document.querySelector("#f-since").value;
+  const sinceT = since ? new Date(since + "-01").getTime() / 1000 : 0;
+  return B.played.filter((g) => (!tc || g.time_class === tc) && g.end_time >= sinceT && (!rated || g.rated));
+}
+
+async function loadPlayed() {
+  try {
+    const r = await fetch("data/played.json", { cache: "no-cache" });
+    if (!r.ok) return;
+    B.played = (await r.json()).map(([t, c, score, tc, rated, moves]) => ({
+      end_time: t, color: c === "w" ? "white" : "black", score, time_class: tc, rated: !!rated, moves: moves.split(" "),
+    }));
+  } catch (e) { /* facultatif : repli sur les parties analysées */ }
+}
+
 // Tes parties (avec cette couleur) qui passent par la ligne actuelle : coup suivant, nombre, ton score.
 function myGamesHere() {
   const prefix = B.line.slice(0, B.cur);
   const next = new Map();
   let total = 0;
-  for (const g of filtered()) {
+  for (const g of myGames()) {
     if (g.color !== B.color || !g.moves || g.moves.length <= prefix.length) continue;
     if (!prefix.every((s, i) => g.moves[i] === s)) continue;
     total++;
@@ -136,6 +158,77 @@ function myGamesHere() {
     next.set(s, e);
   }
   return { total, moves: [...next.entries()].sort((a, b) => b[1].n - a[1].n) };
+}
+
+// ------------------------------------------------------------------ répertoire détecté
+// Construit l'arbre de ce que tu joues vraiment, à partir de tes parties :
+// - à ton tour : tes coups joués dans au moins `share` % des parties (au moins le plus fréquent) ;
+// - au tour adverse : toutes les réponses vues dans au moins `min` parties.
+// On s'arrête quand il reste moins de `min` parties dans la position.
+function detectRep(color) {
+  const { since, min, share } = B.detect;
+  const games = myGames(since).filter((g) => g.color === color);
+  const meWhite = color === "white";
+  const build = (subset, ply) => {
+    const node = { m: {}, n: subset.length, s: subset.reduce((a, g) => a + g.score, 0) };
+    if (subset.length < min) return node;
+    const groups = new Map();
+    for (const g of subset) {
+      const san = g.moves[ply];
+      if (!san) continue;
+      if (!groups.has(san)) groups.set(san, []);
+      groups.get(san).push(g);
+    }
+    const sorted = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
+    const mine = (ply % 2 === 0) === meWhite;
+    const kept = sorted.filter(([, gs], k) => gs.length >= min && (!mine || k === 0 || 100 * gs.length / subset.length >= share));
+    for (const [san, gs] of kept) node.m[san] = build(gs, ply + 1);
+    return node;
+  };
+  return build(games, 0);
+}
+
+function detectedHTML(node, path) {
+  const kids = Object.entries(node.m);
+  if (!kids.length) return "";
+  const meWhite = B.color === "white";
+  let html = "<ul>";
+  for (const [san, child] of kids) {
+    let p = [...path, san], n = child;
+    const segs = [p.slice()];
+    while (Object.keys(n.m).length === 1) {
+      const [s2, c2] = Object.entries(n.m)[0];
+      p = [...p, s2]; segs.push(p.slice()); n = c2;
+    }
+    const first = child, mine = (path.length % 2 === 0) === meWhite;
+    const repNode = nodeAt(path), inRep = repNode && repNode.m[san];
+    const other = mine && repNode && !inRep && Object.keys(repNode.m).length;
+    html += `<li>` + segs.map((pp, k) => `<a class="mv" data-path="${esc(pp.join(" "))}">${esc(moveNo(pp.length - 1, pp[pp.length - 1], k === 0))}</a>`).join(" ") +
+      ` <span class="muted small">${first.n} p. · ${fmt(100 * first.s / first.n)} %</span>` +
+      (inRep ? ` <span class="inrep" title="déjà dans ton répertoire">★</span>` : "") +
+      (other ? ` <span class="hole" title="ton répertoire prévoit un autre coup ici">≠ répertoire</span>` : "") +
+      detectedHTML(n, p) + "</li>";
+  }
+  return html + "</ul>";
+}
+
+function mergeTree(dst, src) {
+  for (const [san, child] of Object.entries(src.m)) {
+    dst.m[san] = dst.m[san] || { m: {} };
+    mergeTree(dst.m[san], child);
+  }
+}
+const stripStats = (node) => ({ m: Object.fromEntries(Object.entries(node.m).map(([s, c]) => [s, stripStats(c)])) });
+
+function drawDetected() {
+  const el = q("#bdetect");
+  if (!el) return;
+  const tree = detectRep(B.color);
+  const src = B.played ? `${tree.n} parties avec les ${B.color === "white" ? "Blancs" : "Noirs"}`
+    : `${tree.n} parties <b>analysées</b> seulement (relance <code>run.py</code> pour avoir toutes tes parties)`;
+  el.innerHTML = `<p class="muted small">${src}. Ton score est indiqué après chaque coup.</p>` +
+    (Object.keys(tree.m).length ? `<div class="tree">${detectedHTML(tree, [])}</div>` : `<p class="muted">Pas assez de parties : élargis la période ou baisse le minimum.</p>`);
+  B.detected = tree;
 }
 
 // ------------------------------------------------------------------ répertoire (arbre)
@@ -370,7 +463,7 @@ function drawTree() {
 
 function refresh() {
   B.sel = null;
-  drawBoard(); drawLine(); drawTree(); drawPosInfo(); drawExplorer();
+  drawBoard(); drawLine(); drawTree(); drawPosInfo(); drawExplorer(); drawDetected();
   if (B.check && B.check.rows && B.check.key !== B.line.slice(0, B.cur).join(" ")) { B.check = null; }
   drawCheck();
   const p = new URLSearchParams({ couleur: B.color });
@@ -442,6 +535,9 @@ async function view(params) {
     let base = null;
     try { const r = await fetch("data/repertoire.json", { cache: "no-cache" }); if (r.ok) base = await r.json(); } catch (e) { /* facultatif */ }
     loadRep(base);
+    await loadPlayed();
+    const d = new Date(); d.setMonth(d.getMonth() - 6);
+    B.detect.since = d.toISOString().slice(0, 7);
     document.addEventListener("keydown", onKey);
     document.addEventListener("click", onClick);
     B.loaded = true;
@@ -479,12 +575,34 @@ async function view(params) {
         <div id="btree" class="tree"></div>
         <div class="actions"><button id="bexport">Exporter (JSON)</button> <button id="bpgn">Exporter en PGN</button>
           <label class="button">Importer<input id="bimport" type="file" accept=".json" hidden></label></div>
+        <p class="muted small">Le répertoire est gardé dans ce navigateur seulement. Pour ne pas le perdre et le retrouver partout :
+          « Exporter (JSON) », place le fichier dans <code>site/data/repertoire.json</code> du dépôt, puis commit et push.</p>
+      </div>
+      <div class="card"><h3 style="margin-top:0">Ce que tu joues vraiment — <span id="bdetcolor"></span></h3>
+        <div class="filters">
+          <label>Depuis <input id="ddsince" type="month" value="${esc(B.detect.since || "")}"></label>
+          <label>Au moins <input id="ddmin" type="number" min="1" max="200" value="${B.detect.min}" style="width:4em"> parties</label>
+          <label>Tes coups ≥ <input id="ddshare" type="number" min="1" max="100" value="${B.detect.share}" style="width:4em"> %</label>
+        </div>
+        <p class="muted small">Lignes tirées de tes parties (cadence et « classées » : filtres du haut). À ton tour : tes coups joués dans au moins ce pourcentage des parties ;
+          au tour adverse : toutes les réponses vues au moins ce nombre de fois. ★ = déjà dans ton répertoire, « ≠ répertoire » = ton répertoire prévoit autre chose.</p>
+        <div id="bdetect"></div>
+        <div class="actions"><button id="ddmerge" class="primary">Ajouter à mon répertoire</button> <button id="ddreplace">Remplacer mon répertoire</button></div>
       </div>
     </div>
   </div>`;
 
-  q("#bcolor").onchange = (e) => { B.color = e.target.value; B.check = null; q("#btreecolor").textContent = B.color === "white" ? "Blancs" : "Noirs"; refresh(); };
-  q("#btreecolor").textContent = B.color === "white" ? "Blancs" : "Noirs";
+  const colorName = () => (B.color === "white" ? "Blancs" : "Noirs");
+  q("#bcolor").onchange = (e) => { B.color = e.target.value; B.check = null; q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName(); refresh(); };
+  q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName();
+  q("#ddsince").onchange = (e) => { B.detect.since = e.target.value || null; drawDetected(); };
+  q("#ddmin").onchange = (e) => { B.detect.min = Math.max(1, +e.target.value || 5); drawDetected(); };
+  q("#ddshare").onchange = (e) => { B.detect.share = Math.min(100, Math.max(1, +e.target.value || 20)); drawDetected(); };
+  q("#ddmerge").onclick = () => { mergeTree(B.rep[B.color], stripStats(B.detected)); saveRep(); refresh(); };
+  q("#ddreplace").onclick = () => {
+    if (!confirm(`Remplacer tout ton répertoire ${colorName()} par ce que tu joues vraiment ? (pense à l'exporter avant)`)) return;
+    B.rep[B.color] = stripStats(B.detected); saveRep(); refresh();
+  };
   q("#bnew").onclick = () => { B.line = []; B.cur = 0; B.check = null; refresh(); };
   q("#badd").onclick = addLine;
   q("#bcheckbtn").onclick = checkLine;

@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import config
-from pipeline import analyze, fetch, report
+from pipeline import analyze, fetch, played, report
 from pipeline.masters import Masters
 from pipeline.openings import Book
 
@@ -126,7 +126,9 @@ def main():
                         "MASTERS_MIN_GAMES", "ENGINE_DEPTH")},
     }
     (OUT_DIR / "games.json").write_text(json.dumps({"meta": meta, "games": summaries}))
-    print(f"OK : {len(summaries)} parties dans le site.")
+    # premiers coups de toutes les parties, même non analysées (onglet Construire)
+    (OUT_DIR / "played.json").write_text(json.dumps(played.build(games, config.USERNAME), separators=(",", ":")))
+    print(f"OK : {len(summaries)} parties analysées dans le site, {len(games)} pour les ouvertures jouées.")
 
 
 if __name__ == "__main__":
