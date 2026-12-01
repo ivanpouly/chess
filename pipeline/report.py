@@ -301,6 +301,7 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
         "result": result, "score": score, "reason": reason,
         "eco": eco, "opening": name, "family": family, "structure": struct,
         "plies": n,
+        "moves": [p["san"] for p in plies[:cfg.OPENING_END_PLY]],  # pour « Construire » (tes coups par position)
         "book_exit": book_exit,
         "theory_source": exit_source,
         "phases": phases,

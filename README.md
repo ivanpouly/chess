@@ -6,6 +6,7 @@ Importe automatiquement les parties de `DaoudaPrime67`, les analyse avec Stockfi
 - **Répertoire** : toutes tes ouvertures (par famille ou par variante), triables, avec ton score, ta sortie de théorie (coup, qui sort, coût de ta sortie, ton % de gain à ce moment), ce qui se passe entre la sortie et le coup 15, puis le bilan du milieu de jeu (Δ, % de milieux gagnés / perdus nettement, gaffes).
 - **Parties** : un tableau triable avec un signal de domination par phase (ouverture, milieu, finale), la sortie de théorie, la pire erreur d'ouverture et le nombre de gaffes.
 - **Partie** : un échiquier navigable (flèches ← →), la courbe de % de gain, les erreurs d'ouverture, les grandes gaffes avec leur contexte (misclick avec le coup voulu, zeitnot, coup rapide, coup réfléchi), la pendule et une note libre.
+- **Construire** : construis ton répertoire en jouant les coups sur l'échiquier (clic ou glisser), en cliquant dans l'explorateur, ou depuis une de tes parties (bouton *Préparer cette ligne* dans la vue d'une partie). Pour chaque ligne, l'ordi donne un verdict (voir Méthode), coup par coup. L'explorateur montre les coups des maîtres et les tiens dans la position, marque ★ ce qui est déjà dans ton répertoire et signale les réponses adverses fréquentes *non préparées*. Export JSON et PGN.
 - **Temps** : la pendule aux coups 15 et 30, toi contre l'adversaire, le temps par phase, les zeitnots, les pertes au temps, et ton taux d'erreurs selon le temps restant et le temps passé sur le coup.
 
 ## Lancer en local (Mac)
@@ -42,9 +43,11 @@ Le site sera public, mais tes parties chess.com le sont déjà.
   *Repli* : si l'explorateur ne répond pas (ou si le temps alloué est écoulé), la sortie de la partie est calculée sur les ~3500 lignes nommées de lichess (`pipeline/openings/`), qui s'arrêtent vers le coup 6–12. La vue d'une partie indique quelle définition a servi. `--no-masters` force le repli.
 - **Misclick probable** : une gaffe (perte ≥ 30) qui fait passer ton % de gain de ≥ 40 à ≤ 15, **et** un coup légal de la même pièce vers une case adjacente à la case d'arrivée aurait perdu moins de 10 points (vérifié avec Stockfish à la même profondeur). Ce coup voisin est affiché comme « coup voulu probable » (et encadré en vert sur l'échiquier). Le temps passé n'entre pas en compte. Confirme ou rejette avec le bouton dans la vue de la partie : ta correction l'emporte toujours.
 
+- **Verdict d'une ligne (Construire)** : chaque position est évaluée par l'éval cloud de lichess (profondeur 30–70) si elle la connaît, sinon par Stockfish 19 lite dans ton navigateur (profondeur 16). *Acceptable* : aucun de tes coups ne perd ≥ 10 points de % de gain et la position finale est ≥ 40 % pour toi (≈ −0,4). *Jouable mais imprécise* : un coup perd 10–20 points, ou position finale entre 30 et 40 %. *À éviter* : au-delà. Les coups adverses qui perdent beaucoup sont signalés (« cadeau ? ») : la ligne compte alors sur une erreur.
+
 ## Tes annotations
 
-Les misclicks confirmés et les notes sont enregistrés dans ton navigateur. Pour les sauvegarder ou les retrouver sur un autre appareil, utilise *Exporter annotations*, puis place le fichier dans `site/data/labels.json` : le site le charge au démarrage, y compris en ligne.
+Les misclicks confirmés, les notes et ton répertoire sont enregistrés dans ton navigateur. Pour le répertoire, *Exporter (JSON)* dans Construire, puis place le fichier dans `site/data/repertoire.json` pour le retrouver partout. Pour les sauvegarder ou les retrouver sur un autre appareil, utilise *Exporter annotations*, puis place le fichier dans `site/data/labels.json` : le site le charge au démarrage, y compris en ligne.
 
 ## Structure
 
@@ -56,7 +59,9 @@ pipeline/analyze.py    Stockfish, une éval par position, cache par partie
 pipeline/openings.py   livre d'ouvertures lichess (repli)
 pipeline/masters.py    explorateur lichess masters, cache par position
 pipeline/report.py     calcul des erreurs, phases, théorie, temps
-site/                  le site (HTML + JS sans dépendance)
+site/                  le site (HTML + JS)
+site/builder.js        Construire (répertoire interactif)
+site/vendor/           chess.js (BSD-2) et Stockfish 19 lite WASM (GPL-3), licences à côté
 data/raw/              parties brutes par mois
 data/analysis/         cache des analyses moteur (+ coups voisins des misclicks)
 data/masters.json      cache de l'explorateur masters

@@ -97,6 +97,11 @@ function route() {
   if (parts[0] === "partie") return viewGame(parts[1]);
   if (parts[0] === "temps") return viewTime();
   if (parts[0] === "repertoire") return viewRepertoire(params);
+  if (parts[0] === "construire") {  // builder.js est un module, chargé après app.js
+    if (window.Builder) return window.Builder.view(params);
+    $("#view").innerHTML = "<p>Chargement…</p>";
+    return window.addEventListener("builder-ready", route, { once: true });
+  }
   return viewOpenings();
 }
 
@@ -390,7 +395,8 @@ async function viewGame(id) {
     <div>
       <div class="card board-wrap"><div id="board"></div>
         <div class="navbtns"><button data-go="first">⏮</button><button data-go="prev">◀</button><button data-go="next">▶</button><button data-go="last">⏭</button></div>
-        <div class="posinfo" id="posinfo"></div></div>
+        <div class="posinfo" id="posinfo"></div>
+        <button id="to-rep" title="Ouvrir la ligne jusqu'au coup affiché (ou jusqu'à la sortie de théorie) dans Construire, pour la vérifier et l'ajouter à ton répertoire">Préparer cette ligne ➜</button></div>
       <div class="card"><div class="moves" id="moves"></div></div>
     </div>
     <div>
@@ -420,6 +426,11 @@ async function viewGame(id) {
 
   renderMoves();
   $("#note").oninput = (e) => { labelOf(g.id).note = e.target.value; saveLabels(); };
+  $("#to-rep").onclick = () => {
+    const upto = S.ply || (g.book_exit ? g.book_exit.ply : g.opening_end);
+    const line = g.positions.slice(0, upto).map((p) => p.san).join(" ");
+    location.hash = `#/construire?couleur=${g.color}&ligne=${encodeURIComponent(line)}`;
+  };
   document.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => go(b.dataset.go)));
   bindPlyLinks($("#view"));
   document.querySelectorAll("[data-mc]").forEach((b) => (b.onclick = () => toggleMisclick(b.dataset.mc)));
