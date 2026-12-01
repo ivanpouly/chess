@@ -70,3 +70,6 @@ textarea { width: 100%; min-height: 60px; font: inherit; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
 .intended { margin: 2px 0 4px 14px; color: #2b8a3e; }
+table.rep td { white-space: nowrap; }
+table.rep td.left { white-space: normal; min-width: 180px; }
+tr.phase-head th { font-size: 11px; color: #888; font-weight: normal; text-align: center; border-bottom: 1px solid #ddd; }

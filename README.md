@@ -3,6 +3,7 @@
 Importe automatiquement les parties de `DaoudaPrime67`, les analyse avec Stockfish et publie un site statique avec :
 
 - **Ouvertures** : pour chaque structure (1.e4, 1.d4, contre 1.e4…) et chaque famille d'ouverture, dans quelle mesure tu sors de l'ouverture mieux ou moins bien que tu n'y es entré, et à quel coup on quitte la théorie.
+- **Répertoire** : toutes tes ouvertures (par famille ou par variante), triables, avec ton score, ta sortie de théorie (coup, qui sort, coût de ta sortie, ton % de gain à ce moment), ce qui se passe entre la sortie et le coup 15, puis le bilan du milieu de jeu (Δ, % de milieux gagnés / perdus nettement, gaffes).
 - **Parties** : un tableau triable avec un signal de domination par phase (ouverture, milieu, finale), la sortie de théorie, la pire erreur d'ouverture et le nombre de gaffes.
 - **Partie** : un échiquier navigable (flèches ← →), la courbe de % de gain, les erreurs d'ouverture, les grandes gaffes avec leur contexte (misclick avec le coup voulu, zeitnot, coup rapide, coup réfléchi), la pendule et une note libre.
 - **Temps** : la pendule aux coups 15 et 30, toi contre l'adversaire, le temps par phase, les zeitnots, les pertes au temps, et ton taux d'erreurs selon le temps restant et le temps passé sur le coup.

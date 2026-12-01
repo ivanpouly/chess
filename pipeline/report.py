@@ -191,7 +191,7 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
         left = (i == exit_ply) if masters_exit else not in_book
         if left and book_exit is None:
             book_exit = {"ply": i, "move": move_label(i, san), "me": is_me, "loss": round(loss, 1),
-                         "best": best_san, "source": exit_source}
+                         "best": best_san, "source": exit_source, "wp": round(wp[i], 1)}
             if masters_exit:
                 book_exit["masters_games"] = masters_exit["games"]
 

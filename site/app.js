@@ -96,6 +96,7 @@ function route() {
   if (parts[0] === "parties") return viewGames(params);
   if (parts[0] === "partie") return viewGame(parts[1]);
   if (parts[0] === "temps") return viewTime();
+  if (parts[0] === "repertoire") return viewRepertoire(params);
   return viewOpenings();
 }
 
@@ -192,6 +193,7 @@ function viewGames(params) {
   const f = Object.fromEntries(params.entries());
   if (f.color) games = games.filter((g) => g.color === f.color);
   if (f.family) games = games.filter((g) => g.family === f.family);
+  if (f.opening) games = games.filter((g) => g.opening === f.opening);
   if (f.structure) games = games.filter((g) => g.structure === f.structure);
   if (f.result) games = games.filter((g) => g.result === f.result);
   if (f.signal) games = games.filter((g) => String(g.phases.opening?.signal) === f.signal);
@@ -206,6 +208,7 @@ function viewGames(params) {
     ${sel("family", "ouverture", families.map((x) => [x, x]))}
     ${sel("signal", "signal ouverture", [["1", "ouverture +"], ["0", "ouverture ="], ["-1", "ouverture −"]])}
     ${f.structure ? `<span class="chip zero">${esc(f.structure)}</span>` : ""}
+    ${f.opening ? `<span class="chip zero">${esc(f.opening)}</span>` : ""}
     <span class="muted">${games.length} parties</span></div>`;
   html += `<table><tr>${COLS.map((c) => `<th class="sortable ${["color", "opponent", "family", "exit", "oerr"].includes(c[0]) ? "left" : ""}" data-k="${c[0]}">${c[1]}${S.sort.key === c[0] ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
   for (const g of games) {
@@ -220,6 +223,100 @@ function viewGames(params) {
     if (s.value) params.set(s.dataset.f, s.value); else params.delete(s.dataset.f);
     location.hash = "#/parties?" + params.toString();
   }));
+}
+
+// ---------------------------------------------------------------- vue Répertoire
+// Une ligne par ouverture (famille ou variante), avec : score, sortie de théorie,
+// ce qui se passe entre la sortie et la fin de l'ouverture, puis le milieu de jeu.
+S.rep = { sort: "n", dir: -1 };
+
+function midBlunders(g) {
+  const m = g.phases.middlegame;
+  return m ? realBlunders(g).filter((b) => b.ply > m.start && b.ply <= m.end).length : null;
+}
+
+function repAggregate(list) {
+  const n = list.length, exits = list.filter((g) => g.book_exit);
+  const mine = exits.filter((g) => g.book_exit.me);
+  const openEnd = (g) => g.phases.opening?.end ?? 0;
+  // après la sortie : variation de mon % de gain entre la sortie et la fin de l'ouverture
+  const after = exits.filter((g) => g.book_exit.wp !== undefined && g.phases.opening && g.book_exit.ply < openEnd(g))
+    .map((g) => g.phases.opening.wp_end - g.book_exit.wp);
+  const mids = list.filter((g) => g.phases.middlegame);
+  return {
+    n, w: list.filter((g) => g.result === "W").length, d: list.filter((g) => g.result === "D").length,
+    l: list.filter((g) => g.result === "L").length,
+    score: pct(list.reduce((s, g) => s + g.score, 0), n),
+    exitMove: mean(exits.map((g) => Math.ceil(g.book_exit.ply / 2))),
+    exitMe: pct(mine.length, exits.length),
+    exitCost: mean(mine.map((g) => g.book_exit.loss)),
+    exitWp: mean(exits.map((g) => g.book_exit.wp)),
+    after: mean(after),
+    open: mean(list.map((g) => g.phases.opening?.delta)),
+    openWp: mean(list.map((g) => g.phases.opening?.wp_end)),
+    mid: mean(mids.map((g) => g.phases.middlegame.delta)),
+    midPlus: pct(mids.filter((g) => g.phases.middlegame.signal === 1).length, mids.length),
+    midMinus: pct(mids.filter((g) => g.phases.middlegame.signal === -1).length, mids.length),
+    midBl: mean(mids.map(midBlunders)),
+  };
+}
+
+const wpCell = (x) => (x === null ? "–" : `<span class="${x >= 60 ? "pos" : x <= 40 ? "neg" : ""}">${fmt(x)} %</span>`);
+const REP_COLS = [
+  ["n", "Parties", (a) => `${a.n}${a.n < 10 ? ` <span class="small-n" title="moins de 10 parties : très bruité">⚠</span>` : ""}`],
+  ["score", "Score", (a) => `<b>${fmt(a.score)} %</b> <span class="muted">${a.w}/${a.d}/${a.l}</span>`, "Score, puis victoires / nulles / défaites"],
+  ["exitMove", "Sortie au coup", (a) => fmt(a.exitMove, 1), "Coup moyen de sortie de théorie (moins de " + "MMG parties de maîtres)"],
+  ["exitMe", "Sortie par toi", (a) => `${fmt(a.exitMe)} %`, "% des parties où c'est toi qui quittes la théorie"],
+  ["exitCost", "Coût de ta sortie", (a) => (a.exitCost === null ? "–" : `<span class="${a.exitCost >= 10 ? "neg" : ""}">−${fmt(a.exitCost, 1)}</span>`), "Perte moyenne de % de gain sur ton coup de sortie (quand c'est toi qui sors)"],
+  ["exitWp", "% gain à la sortie", (a) => wpCell(a.exitWp), "Ton % de gain moyen juste après la sortie de théorie"],
+  ["after", "Δ sortie → coup 15", (a) => chip(a.after), "Ce que tu gagnes ou perds entre la sortie de théorie et la fin de l'ouverture"],
+  ["openWp", "% gain coup 15", (a) => wpCell(a.openWp), "Ton % de gain moyen à la fin de l'ouverture"],
+  ["mid", "Δ milieu", (a) => chip(a.mid), "Variation moyenne de ton % de gain pendant le milieu de jeu"],
+  ["midPlus", "Milieu + / −", (a) => `<span class="pos">${fmt(a.midPlus)}</span> / <span class="neg">${fmt(a.midMinus)}</span>`, "% des milieux de jeu gagnés nettement / perdus nettement (±10 pts)"],
+  ["midBl", "Gaffes milieu", (a) => fmt(a.midBl, 2), "Gaffes par partie pendant le milieu de jeu (misclicks exclus)"],
+];
+
+function viewRepertoire(params) {
+  const level = params.get("niveau") || "famille", minN = +(params.get("min") || 1);
+  const key = level === "variante" ? (g) => g.opening : (g) => g.family;
+  const sortVal = (a) => (S.rep.sort === "midPlus" ? (a.midPlus ?? 0) - (a.midMinus ?? 0) : a[S.rep.sort]) ?? -Infinity;
+  const setParam = (k, v) => { params.set(k, v); location.hash = "#/repertoire?" + params.toString(); };
+  const games = filtered();
+
+  let html = `<p class="note">Toutes tes ouvertures, avec ton score et l'histoire de la partie en trois temps :
+    <b>la sortie de théorie</b> (quand, par qui, ce qu'elle t'a coûté, où tu en étais),
+    <b>la fin de l'ouverture</b> (coup 15 : as-tu gagné ou perdu du terrain après la théorie ?),
+    puis <b>le milieu de jeu</b>. Les % de gain sont de ton point de vue (50 % = égalité).
+    Survole les titres pour le détail, clique dessus pour trier, clique sur une ligne pour voir les parties.</p>
+    <div class="filters" style="margin-bottom:10px">
+      <label>Regrouper par <select id="rep-level"><option value="famille">famille</option><option value="variante" ${level === "variante" ? "selected" : ""}>variante</option></select></label>
+      <label>Au moins <select id="rep-min">${[1, 3, 5, 10, 20].map((k) => `<option ${k === minN ? "selected" : ""}>${k}</option>`).join("")}</select> parties</label>
+    </div>`;
+  const mmg = T().MASTERS_MIN_GAMES ?? 5;
+  const head = `<tr class="phase-head"><th></th><th colspan="2">Résultat</th><th colspan="6">Sortie de théorie → fin de l'ouverture</th><th colspan="3">Milieu de jeu</th></tr>
+    <tr><th class="left">Ouverture</th>${REP_COLS.map(([k, label, , tip]) =>
+    `<th class="sortable" data-rk="${k}" title="${esc((tip || "").replace("MMG", mmg))}">${label}${S.rep.sort === k ? (S.rep.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
+
+  for (const [color, title] of [["white", "Avec les Blancs"], ["black", "Avec les Noirs"]]) {
+    const mine = games.filter((g) => g.color === color);
+    const rows = [...groupBy(mine, key).entries()].filter(([, l]) => l.length >= minN)
+      .map(([name, l]) => [name, repAggregate(l)])
+      .sort((x, y) => (sortVal(x[1]) > sortVal(y[1]) ? 1 : sortVal(x[1]) < sortVal(y[1]) ? -1 : 0) * S.rep.dir);
+    html += `<h2>${title} — ${mine.length} parties, ${rows.length} ouvertures</h2><table class="rep">${head}
+      <tr class="group"><td>Total</td>${REP_COLS.map((c) => `<td>${c[2](repAggregate(mine))}</td>`).join("")}</tr>`;
+    for (const [name, a] of rows) {
+      html += `<tr class="click" data-q="color=${color}&${level === "variante" ? "opening" : "family"}=${encodeURIComponent(name)}">
+        <td class="left">${esc(name)}</td>${REP_COLS.map((c) => `<td>${c[2](a)}</td>`).join("")}</tr>`;
+    }
+    html += `</table>`;
+  }
+  $("#view").innerHTML = html;
+  $("#rep-level").onchange = (e) => setParam("niveau", e.target.value);
+  $("#rep-min").onchange = (e) => setParam("min", e.target.value);
+  document.querySelectorAll("th[data-rk]").forEach((th) => (th.onclick = () => {
+    S.rep = { sort: th.dataset.rk, dir: S.rep.sort === th.dataset.rk ? -S.rep.dir : -1 }; route();
+  }));
+  document.querySelectorAll("tr[data-q]").forEach((tr) => (tr.onclick = () => (location.hash = "#/parties?" + tr.dataset.q)));
 }
 
 // ---------------------------------------------------------------- vue Temps
