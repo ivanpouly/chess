@@ -97,6 +97,7 @@ function route() {
   if (parts[0] === "partie") return viewGame(parts[1]);
   if (parts[0] === "temps") return viewTime();
   if (parts[0] === "repertoire") return viewRepertoire(params);
+  if (parts[0] === "arbre") return viewTree(params);
   if (parts[0] === "construire") {  // builder.js est un module, chargé après app.js
     if (window.Builder) return window.Builder.view(params);
     $("#view").innerHTML = "<p>Chargement…</p>";
@@ -216,6 +217,7 @@ function viewGames(params) {
   if (f.opening) games = games.filter((g) => g.opening === f.opening);
   if (f.structure) games = games.filter((g) => g.structure === f.structure);
   if (f.result) games = games.filter((g) => g.result === f.result);
+  if (f.ligne) { const pre = f.ligne.split(" "); games = games.filter((g) => g.moves && pre.every((m, i) => g.moves[i] === m)); }
   if (f.story) games = games.filter((g) => storyLabel(g) === f.story);
   if (f.signal) games = games.filter((g) => String(g.phases.opening?.signal) === f.signal);
   const col = COLS.find((c) => c[0] === S.sort.key) || COLS[0];
@@ -231,6 +233,7 @@ function viewGames(params) {
     ${sel("signal", "signal ouverture", [["1", "ouverture +"], ["0", "ouverture ="], ["-1", "ouverture −"]])}
     ${f.structure ? `<span class="chip zero">${esc(f.structure)}</span>` : ""}
     ${f.opening ? `<span class="chip zero">${esc(f.opening)}</span>` : ""}
+    ${f.ligne ? `<span class="chip zero">${esc(lineStr(f.ligne.split(" ")))}</span>` : ""}
     <span class="muted">${games.length} parties</span></div>`;
   html += `<table><tr>${COLS.map((c) => `<th class="sortable ${["color", "opponent", "family", "story", "exit", "oerr"].includes(c[0]) ? "left" : ""}" data-k="${c[0]}">${c[1]}${S.sort.key === c[0] ? (S.sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("")}</tr>`;
   for (const g of games) {
@@ -339,6 +342,158 @@ function viewRepertoire(params) {
     S.rep = { sort: th.dataset.rk, dir: S.rep.sort === th.dataset.rk ? -S.rep.dir : -1 }; route();
   }));
   document.querySelectorAll("tr[data-q]").forEach((tr) => (tr.onclick = () => (location.hash = "#/parties?" + tr.dataset.q)));
+}
+
+// ---------------------------------------------------------------- vue Arbre
+// Tes ouvertures coup par coup. Pour chaque ligne : ta position au coup 15 comparée à ta moyenne
+// avec cette couleur (critère principal, peu bruité), et ton score comparé au score attendu
+// d'après l'Elo (le score seul mélange la force des adversaires et la suite de la partie).
+const WP_PLY = () => T().OPENING_END_PLY ?? 30;
+const expectedScore = (g) => (g.my_elo && g.opp_elo ? 1 / (1 + 10 ** ((g.opp_elo - g.my_elo) / 400)) : null);
+const moveLabel = (i, san, force) => (i % 2 === 0 ? `${i / 2 + 1}.${san}` : force ? `${(i + 1) / 2}…${san}` : san);
+const lineStr = (line) => line.map((m, i) => moveLabel(i, m, i === 0)).join(" ");
+
+// Moyenne, erreur-type.
+function meanSe(a) {
+  a = a.filter((x) => x !== null && x !== undefined);
+  return { m: mean(a), se: se(a), n: a.length };
+}
+
+// Statistiques d'un groupe de parties, `base` = moyenne de ta couleur (% de gain au coup 15).
+function treeStats(list, base) {
+  const wp = meanSe(list.filter((g) => g.plies >= WP_PLY() && g.phases.opening).map((g) => g.phases.opening.wp_end));
+  const withElo = list.filter((g) => expectedScore(g) !== null);
+  const over = meanSe(withElo.map((g) => 100 * (g.score - expectedScore(g))));
+  const st = {
+    n: list.length, wp, over,
+    diff: wp.m === null ? null : wp.m - base,
+    score: pct(list.reduce((s, g) => s + g.score, 0), list.length),
+    expected: withElo.length ? 100 * mean(withElo.map(expectedScore)) : null,
+    eloGap: mean(withElo.map((g) => g.opp_elo - g.my_elo)),
+  };
+  // significatif = au moins 2 erreurs-types et un écart qui compte aux échecs
+  st.wpSig = st.diff !== null && wp.se !== null && Math.abs(st.diff) >= 4 && Math.abs(st.diff) >= 2 * wp.se;
+  st.overSig = over.m !== null && over.se !== null && Math.abs(over.m) >= 6 && Math.abs(over.m) >= 2 * over.se;
+  return st;
+}
+
+function treeBadges(st) {
+  let b = "";
+  if (st.wpSig) b += st.diff < 0 ? `<span class="verdict bad">position faible</span> ` : `<span class="verdict ok">bonne position</span> `;
+  if (st.overSig) b += st.over.m < 0 ? `<span class="verdict bad">sous-performe</span> ` : `<span class="verdict ok">surperforme</span> `;
+  return b;
+}
+
+const pm = (x, e, d = 1) => (x === null ? "–" : `${signed(x, d)}${e !== null && e !== undefined ? ` <span class="muted">±${fmt(e, d)}</span>` : ""}`);
+
+// Phrase de bilan, comme une analyse écrite.
+function treeVerdict(st, colorName) {
+  if (!st.n) return "";
+  const parts = [];
+  if (st.wp.m !== null) {
+    const sig = st.wpSig ? (st.diff < 0 ? "nettement moins bien que d'habitude" : "nettement mieux que d'habitude")
+      : "pas distinguable de ta moyenne";
+    parts.push(`Au coup ${WP_PLY() / 2}, tu es en moyenne à <b>${fmt(st.wp.m, 1)} %</b> de gain (ta moyenne avec les ${colorName} : ${fmt(st.wp.m - st.diff, 1)} %),
+      soit ${pm(st.diff, st.wp.se)} : ${sig}.`);
+  }
+  if (st.over.m !== null) {
+    const sig = st.overSig ? (st.over.m < 0 ? "tu marques nettement moins que prévu" : "tu marques nettement plus que prévu") : "dans la marge d'erreur";
+    parts.push(`Tu marques <b>${fmt(st.score)} %</b> pour ${fmt(st.expected)} % attendus selon l'Elo
+      (adversaires ${signed(st.eloGap, 0)} Elo par rapport à toi), soit ${pm(st.over.m, st.over.se, 0)} points : ${sig}.`);
+  }
+  if (st.wpSig && st.overSig && st.diff < 0 && st.over.m > 0) parts.push("La position est moins bonne mais tu gagnes quand même : les adversaires s'y trompent, mais la ligne est à réparer.");
+  if (st.wpSig && st.overSig && st.diff > 0 && st.over.m < 0) parts.push("Tu sors bien de l'ouverture mais tu ne convertis pas : c'est le milieu de jeu qui suit qu'il faut travailler.");
+  return parts.join(" ");
+}
+
+function viewTree(params) {
+  const color = params.get("couleur") === "black" ? "black" : "white";
+  const line = (params.get("ligne") || "").split(" ").filter(Boolean);
+  const minN = +(params.get("min") || 8);
+  const colorName = color === "white" ? "Blancs" : "Noirs";
+  const set = (k, v) => { if (v === "" || v === null) params.delete(k); else params.set(k, v); location.hash = "#/arbre?" + params.toString(); };
+
+  const all = filtered().filter((g) => g.color === color && g.moves);
+  const baseWp = mean(all.filter((g) => g.plies >= WP_PLY() && g.phases.opening).map((g) => g.phases.opening.wp_end)) ?? 50;
+  const startsWith = (g, pre) => pre.every((m, i) => g.moves[i] === m);
+  const here = all.filter((g) => startsWith(g, line));
+  const st = treeStats(here, baseWp);
+
+  // coups suivants
+  const kids = sortedGroups(groupBy(here.filter((g) => g.moves.length > line.length), (g) => g.moves[line.length]));
+  const meToMove = (line.length % 2 === 0) === (color === "white");
+
+  // points faibles / forts du sous-arbre : toutes les lignes (jusqu'au coup 15) avec assez de parties
+  const findings = [];
+  const walk = (list, pre) => {
+    if (pre.length >= WP_PLY() || list.length < minN) return;
+    for (const [san, l] of groupBy(list.filter((g) => g.moves.length > pre.length), (g) => g.moves[pre.length])) {
+      if (l.length < minN) continue;
+      const p = [...pre, san], s = treeStats(l, baseWp);
+      if (s.wpSig || s.overSig) findings.push({ line: p, st: s });
+      walk(l, p);
+    }
+  };
+  walk(here, line);
+  // une ligne n'est gardée que si elle dit plus que sa ligne mère (sinon toute la descendance répète la même chose)
+  const key = (f) => f.line.join(" ");
+  const byKey = new Map(findings.map((f) => [key(f), f]));
+  const informative = findings.filter((f) => {
+    const parent = byKey.get(f.line.slice(0, -1).join(" "));
+    if (!parent) return true;
+    return (f.st.wpSig && (!parent.st.wpSig || Math.abs(f.st.diff - parent.st.diff) >= 4))
+      || (f.st.overSig && (!parent.st.overSig || Math.abs(f.st.over.m - parent.st.over.m) >= 6));
+  });
+  const impact = (f) => f.st.n * Math.max(f.st.wpSig ? Math.abs(f.st.diff) : 0, f.st.overSig ? Math.abs(f.st.over.m) / 2 : 0);
+  const weak = informative.filter((f) => (f.st.wpSig && f.st.diff < 0) || (f.st.overSig && f.st.over.m < 0)).sort((a, b) => impact(b) - impact(a)).slice(0, 12);
+  const strong = informative.filter((f) => (f.st.wpSig && f.st.diff > 0) || (f.st.overSig && f.st.over.m > 0)).sort((a, b) => impact(b) - impact(a)).slice(0, 8);
+
+  const lineLink = (p) => `<a href="#/arbre?${new URLSearchParams({ couleur: color, ligne: p.join(" "), min: minN })}">${esc(lineStr(p))}</a>`;
+  const crumbs = [`<a href="#/arbre?${new URLSearchParams({ couleur: color, min: minN })}">début</a>`]
+    .concat(line.map((m, i) => `<a href="#/arbre?${new URLSearchParams({ couleur: color, ligne: line.slice(0, i + 1).join(" "), min: minN })}">${esc(moveLabel(i, m, true))}</a>`));
+  const findingRow = (f) => `<tr><td class="left">${lineLink(f.line)}</td><td>${f.st.n}</td><td>${fmt(f.st.wp.m, 1)} %</td>
+    <td>${pm(f.st.diff, f.st.wp.se)}</td><td>${fmt(f.st.score)} % <span class="muted">/ ${fmt(f.st.expected)}</span></td><td>${pm(f.st.over.m, f.st.over.se, 0)}</td><td class="left">${treeBadges(f.st)}</td></tr>`;
+  const fHead = `<tr><th class="left">Ligne</th><th>Parties</th><th>% gain coup ${WP_PLY() / 2}</th><th>vs ta moyenne</th><th>Score / attendu</th><th>Sur/sous-perf.</th><th></th></tr>`;
+
+  let html = `<p class="note">Tes ouvertures coup par coup, sur tes parties analysées (filtres du haut). Deux mesures pour chaque ligne :
+    <b>ta position au coup ${WP_PLY() / 2}</b> comparée à ta moyenne avec cette couleur (le critère principal : peu bruité, il juge l'ouverture elle-même),
+    et <b>ton score comparé au score attendu selon l'Elo</b> (le score seul dépend surtout de la force des adversaires et de la suite de la partie).
+    Le ± est l'erreur-type ; un écart n'est signalé que s'il dépasse 2 erreurs-types (et 4 pts de % de gain, ou 6 pts de score).
+    Le % de gain au coup ${WP_PLY() / 2} ne compte que les parties qui y arrivent.</p>
+    <div class="filters" style="margin-bottom:10px">
+      <label>Couleur <select id="t-color"><option value="white">Blancs</option><option value="black" ${color === "black" ? "selected" : ""}>Noirs</option></select></label>
+      <label>Lignes signalées à partir de <select id="t-min">${[5, 8, 10, 15, 20, 30].map((k) => `<option ${k === minN ? "selected" : ""}>${k}</option>`).join("")}</select> parties</label>
+    </div>
+    <div class="card"><div class="crumbs">${crumbs.join(" ")}</div>
+      <h3 style="margin:6px 0">${line.length ? esc(lineStr(line)) : `Toutes tes parties avec les ${colorName}`} — ${st.n} parties</h3>
+      <p>${treeVerdict(st, colorName) || "Aucune partie analysée dans cette ligne."} ${treeBadges(st)}</p>
+      <p class="small">${line.length ? `<a href="#/parties?${new URLSearchParams({ color, ligne: line.join(" ") })}">voir les parties</a> ·
+        <a href="#/construire?${new URLSearchParams({ couleur: color, ligne: line.join(" ") })}">ouvrir dans Construire</a>` : ""}</p>
+    </div>`;
+
+  html += `<div class="card"><h3 style="margin-top:0">${meToMove ? "Tes coups" : "Réponses de l'adversaire"} ici</h3>` + (kids.length ? `<table>
+    <tr><th class="left">Coup</th><th>Parties</th><th>% gain coup ${WP_PLY() / 2}</th><th>vs ta moyenne</th><th>Score</th><th>Attendu (Elo)</th><th>Sur/sous-perf.</th><th></th></tr>` +
+    kids.map(([san, l]) => {
+      const s = treeStats(l, baseWp), p = [...line, san];
+      const small = l.length < minN ? ` <span class="small-n" title="moins de ${minN} parties : très bruité">⚠</span>` : "";
+      return `<tr class="click" data-line="${esc(p.join(" "))}"><td class="left"><b>${esc(moveLabel(line.length, san, true))}</b></td><td>${l.length}${small}</td>
+        <td>${fmt(s.wp.m, 1)} %</td><td>${pm(s.diff, s.wp.se)}</td><td>${fmt(s.score)} %</td><td>${fmt(s.expected)} %</td><td>${pm(s.over.m, s.over.se, 0)}</td>
+        <td class="left">${l.length >= minN ? treeBadges(s) : ""}</td></tr>`;
+    }).join("") + "</table>" : `<p class="muted">Aucune partie ne continue au-delà.</p>`) + `</div>`;
+
+  html += `<div>
+    <div class="card"><h3 style="margin-top:0">Points faibles ${line.length ? "dans cette ligne" : `avec les ${colorName}`}</h3>
+      <p class="muted small">Lignes d'au moins ${minN} parties où ta position au coup ${WP_PLY() / 2} est nettement moins bonne que d'habitude, ou où tu marques nettement moins que prévu.
+        Une sous-ligne n'apparaît que si elle dit plus que sa ligne mère. Classées par importance (écart × nombre de parties).</p>
+      ${weak.length ? `<table>${fHead}${weak.map(findingRow).join("")}</table>` : `<p class="muted">Rien de significatif.</p>`}</div>
+    <div class="card"><h3 style="margin-top:0">Points forts</h3>
+      ${strong.length ? `<table>${fHead}${strong.map(findingRow).join("")}</table>` : `<p class="muted">Rien de significatif.</p>`}</div>
+  </div>`;
+
+  $("#view").innerHTML = html;
+  $("#t-color").onchange = (e) => { params.delete("ligne"); set("couleur", e.target.value); };
+  $("#t-min").onchange = (e) => set("min", e.target.value);
+  document.querySelectorAll("tr[data-line]").forEach((tr) => (tr.onclick = () => set("ligne", tr.dataset.line)));
 }
 
 // ---------------------------------------------------------------- vue Temps

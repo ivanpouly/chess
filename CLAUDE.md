@@ -13,7 +13,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 - `pipeline/played.py` : premiers coups (15) de toutes les parties, analysées ou non, dans `site/data/played.json`. Sert à l'explorateur « Tes parties » et à « Ce que tu joues vraiment » (répertoire détecté).
 - `pipeline/openings.py` et `pipeline/openings/` : lignes nommées, utilisées en repli.
 - `site/` : HTML/JS sans build ni framework.
-  - `app.js` : routes `#/…`, vues Parties, Partie et Répertoire (statistiques). Fournit les globales `S`, `esc`, `fmt`, `signed` et `filtered`.
+  - `app.js` : routes `#/…`, vues Parties, Partie, Répertoire (statistiques) et Arbre (ouvertures coup par coup : % de gain au coup 15 vs moyenne de la couleur, score vs attendu Elo, points faibles et forts). Fournit les globales `S`, `esc`, `fmt`, `signed` et `filtered`.
   - `builder.js` (module ES) : onglet Construire.
     - Échiquier interactif.
     - Explorateur masters.
