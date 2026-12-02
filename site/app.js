@@ -98,6 +98,11 @@ function route() {
   if (parts[0] === "temps") return viewTime();
   if (parts[0] === "repertoire") return viewRepertoire(params);
   if (parts[0] === "arbre") return viewTree(params);
+  if (parts[0] === "bilan") {  // bilan.js est un module, chargé après app.js
+    if (window.Bilan) return window.Bilan.view(params);
+    $("#view").innerHTML = "<p>Chargement…</p>";
+    return window.addEventListener("bilan-ready", route, { once: true });
+  }
   if (parts[0] === "entrainement") {  // trainer.js est un module, chargé après app.js
     if (window.Trainer) return window.Trainer.view(params);
     $("#view").innerHTML = "<p>Chargement…</p>";

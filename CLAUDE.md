@@ -24,6 +24,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
     - « Fin de la théorie » : ligne principale des maîtres jusqu'à moins de N parties ou jusqu'au coup M (les lignes principales restent profondes).
     - Commentaire de position : description automatique (éval, maîtres, matériel, rois, pions, colonnes, développement) et note perso `c` sur le nœud du répertoire, exportée en PGN.
   - `trainer.js` (module ES) : onglet Entraînement. Les erreurs d'ouverture (`opening_errors`) deviennent des cartes de répétition espacée (boîtes de Leitner : 1, 3, 7, 16, 35, 90 jours), avec une carte par position. Un autre coup est accepté s'il perd ≤ 5 pts, vérifié via `evalFen` (exporté par builder.js). Progression en localStorage (`chess-trainer-v1`).
+  - `bilan.js` (module ES) : onglet Bilan. Analyse écrite des ouvertures par couleur : bonnes et mauvaises familles, avec la sous-ligne en cause. Types de positions au coup 15 avec le Δ milieu de jeu corrigé de l'éval de départ. Si un répertoire existe : lignes qui marchent ou non, écarts, réponses non préparées, fins de préparation. Réutilise `treeStats` d'app.js.
   - `vendor/` : chess.js, Stockfish 19 lite single-thread et les pièces cburnett. Garder les fichiers de licence.
 
 ## Commandes

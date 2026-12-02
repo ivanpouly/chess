@@ -129,3 +129,8 @@ table.expl td, table.expl th { padding: 3px 6px; } .warn { color: #b35c00; }
 #bcomment textarea { width: 100%; box-sizing: border-box; font: inherit; margin-top: 4px; }
 .autobar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 8px; font-size: 13px; }
 .autobar > * { white-space: nowrap; }
+
+/* Bilan */
+ul.bilan { padding-left: 18px; margin: 6px 0 12px; }
+ul.bilan li { margin: 6px 0; line-height: 1.5; }
+details summary { cursor: pointer; color: var(--muted); margin: 10px 0; }
