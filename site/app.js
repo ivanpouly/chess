@@ -1,4 +1,5 @@
-// Site statique : lit data/games.json (résumés) et data/games/<id>.json (détail d'une partie).
+// Site statique : lit data/games.json (résumés) et data/games/<id>.json (détail d'une partie),
+// ou data/joueurs/<slug>/… pour un autre joueur (?joueur=<slug>).
 // Les statistiques sont calculées ici, dans le navigateur, pour que tes annotations
 // (misclicks confirmés ou rejetés) les modifient immédiatement.
 
@@ -7,7 +8,12 @@ const S = {
   sort: { key: "end_time", dir: -1 },
   game: null, ply: 0,
 };
-const LS_KEY = "chess-labels-v1";
+// Joueur affiché : le joueur principal (data/) ou un autre (?joueur=<slug>, data/joueurs/<slug>/).
+// Les annotations, le répertoire et l'entraînement sont gardés à part pour chaque joueur.
+const PLAYER = new URLSearchParams(location.search).get("joueur");
+const DATA = PLAYER ? `data/joueurs/${encodeURIComponent(PLAYER)}/` : "data/";
+const KEY_SUFFIX = PLAYER ? ":" + PLAYER : "";
+const LS_KEY = "chess-labels-v1" + KEY_SUFFIX;
 const $ = (sel) => document.querySelector(sel);
 
 // ---------------------------------------------------------------- utilitaires
@@ -59,13 +65,14 @@ function parseHash() {
 
 // ---------------------------------------------------------------- démarrage
 async function init() {
-  const res = await fetch("data/games.json", { cache: "no-cache" });
+  const res = await fetch(DATA + "games.json", { cache: "no-cache" });
   if (!res.ok) { $("#view").innerHTML = "<p>Pas de données : lance d'abord <code>python3 run.py</code>.</p>"; return; }
   const data = await res.json();
   S.meta = data.meta; S.games = data.games;
   let base = {};
-  try { const r = await fetch("data/labels.json", { cache: "no-cache" }); if (r.ok) base = await r.json(); } catch (e) { /* facultatif */ }
+  if (!PLAYER) try { const r = await fetch("data/labels.json", { cache: "no-cache" }); if (r.ok) base = await r.json(); } catch (e) { /* facultatif */ }
   loadLabels(base);
+  await playerPicker();
 
   const classes = [...new Set(S.games.map((g) => g.time_class))];
   $("#f-tc").innerHTML += classes.map((c) => `<option>${c}</option>`).join("");
@@ -73,11 +80,28 @@ async function init() {
   $("#export-labels").onclick = exportLabels;
   $("#import-labels").onchange = importLabels;
   const t = T();
-  $("#footer").textContent = `${S.meta.username} · ${S.games.length} parties analysées · mis à jour ${S.meta.generated_at} · ` +
+  const per = S.meta.period;
+  $("#footer").textContent = `${S.meta.username}${per ? ` (${per[0] ?? "début"} → ${per[1] ?? "aujourd'hui"})` : ""} · ${S.games.length} parties analysées · mis à jour ${S.meta.generated_at} · ` +
     `Stockfish profondeur ${t.ENGINE_DEPTH} · gaffe = perte ≥ ${t.BLUNDER} pts de % de gain · ouverture = ${t.OPENING_END_PLY / 2} premiers coups`;
   window.addEventListener("hashchange", route);
   document.addEventListener("keydown", onKey);
   route();
+}
+
+// Sélecteur de joueur (data/joueurs.json, écrit par run.py), affiché s'il y a plusieurs joueurs.
+async function playerPicker() {
+  if (PLAYER) $("header h1").textContent = `Parties de ${S.meta.username}`;
+  let list = [];
+  try { const r = await fetch("data/joueurs.json", { cache: "no-cache" }); if (r.ok) list = await r.json(); } catch (e) { /* facultatif */ }
+  if (list.length < 2) return;
+  const label = document.createElement("label");
+  label.innerHTML = `Joueur <select id="f-player">${list.map((p) => `<option value="${esc(p.slug ?? "")}" ${(p.slug ?? null) === PLAYER ? "selected" : ""}>
+    ${esc(p.name)}${p.since || p.until ? ` (${esc(p.since ?? "…")} → ${esc(p.until ?? "…")})` : ""}</option>`).join("")}</select>`;
+  $(".filters").prepend(label);
+  $("#f-player").onchange = (e) => {
+    const slug = e.target.value;
+    location.href = location.pathname + (slug ? `?joueur=${encodeURIComponent(slug)}` : "") + location.hash;
+  };
 }
 
 function exportLabels() {
@@ -94,7 +118,7 @@ function route() {
   const { parts, params } = parseHash();
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/" + parts[0]));
   if (parts[0] === "parties") return viewGames(params);
-  if (parts[0] === "partie") return viewGame(parts[1]);
+  if (parts[0] === "partie") return viewGame(parts[1], params);
   if (parts[0] === "temps") return viewTime();
   if (parts[0] === "repertoire") return viewRepertoire(params);
   if (parts[0] === "arbre") return viewTree(params);
@@ -506,10 +530,91 @@ function viewTree(params) {
   document.querySelectorAll("tr[data-line]").forEach((tr) => (tr.onclick = () => set("ligne", tr.dataset.line)));
 }
 
+// ---------------------------------------------------------------- mythe : trop réfléchir = gaffer ?
+// Chaque coup mesuré (pipeline : report.py, clé time.think) est rangé selon la difficulté de la
+// position (dure = un seul coup tient, et ce n'est ni une reprise ni une parade d'échec) et le temps passé rapporté au
+// temps habituel du joueur dans la partie. On compare « long » (≥ LONG_THINK×) à « normal ».
+const THINK = ["rapide", "normal", "long", "très long"];
+
+function thinkTotals(list) {
+  const tot = { hard: {}, easy: {} };
+  for (const cls of ["hard", "easy"]) for (const k of THINK) tot[cls][k] = [0, 0, 0];
+  for (const g of list) for (const cls of ["hard", "easy"])
+    for (const [k, v] of Object.entries(g.time?.think?.[cls] || {})) if (tot[cls][k]) v.forEach((x, i) => (tot[cls][k][i] += x));
+  return tot;
+}
+const addB = (...bs) => bs.reduce((a, b) => a.map((x, i) => x + b[i]), [0, 0, 0]);
+
+// Différence de deux taux (gaffes/100), intervalle à 95 %.
+function compareRates(a, b) {
+  const [n1, k1] = [a[0], a[2]], [n2, k2] = [b[0], b[2]];
+  if (n1 < 30 || n2 < 30) return null;
+  const p1 = k1 / n1, p2 = k2 / n2;
+  const half = 1.96 * Math.sqrt(p1 * (1 - p1) / n1 + p2 * (1 - p2) / n2);
+  return { r1: 100 * p1, r2: 100 * p2, diff: 100 * (p1 - p2), lo: 100 * (p1 - p2 - half), hi: 100 * (p1 - p2 + half), ratio: p2 ? p1 / p2 : null };
+}
+
+function mythVerdict(cmp) {
+  if (!cmp) return `<span class="muted">pas assez de coups pour conclure (il en faut 30 de chaque côté).</span>`;
+  const nums = `<b>${fmt(cmp.r1, 1)}</b> gaffes pour 100 coups après une longue réflexion, contre <b>${fmt(cmp.r2, 1)}</b> en temps normal
+    <span class="muted">(écart ${signed(cmp.diff, 1)}, intervalle à 95 % : ${signed(cmp.lo, 1)} à ${signed(cmp.hi, 1)})</span>`;
+  if (cmp.lo > 0) return `${nums}. <b class="neg">Le mythe se vérifie</b> : ${cmp.ratio ? `${fmt(cmp.ratio, 1)} fois plus de gaffes` : "plus de gaffes"} quand tu réfléchis longtemps.`;
+  if (cmp.hi < 0) return `${nums}. <b class="pos">C'est l'inverse du mythe</b> : réfléchir longtemps te fait moins gaffer.`;
+  return `${nums}. <b>Pas de différence nette</b> : l'écart reste dans le bruit statistique.`;
+}
+
+function mythSection(list) {
+  const t = T(), L = t.LONG_THINK ?? 2;
+  const tot = thinkTotals(list);
+  const all = Object.fromEntries(THINK.map((k) => [k, addB(tot.hard[k], tot.easy[k])]));
+  const n = (cls) => THINK.reduce((s, k) => s + cls[k][0], 0);
+  if (!n(all)) return `<h2>Trop réfléchir fait-il gaffer ?</h2><p class="muted">La difficulté des positions n'est pas encore calculée pour ces parties (relance <code>run.py</code>).</p>`;
+  const long = (cls) => addB(cls["long"], cls["très long"]);
+  const labels = { rapide: "rapide (< ½×)", normal: `normal (½–${L}×)`, long: `long (${L}–${2 * L}×)`, "très long": `très long (≥ ${2 * L}×)` };
+  const cell = (b, tot) => `<td>${b[0]} <span class="muted">(${fmt(pct(b[0], tot))} %)</span></td><td>${b[0] >= 30 ? fmt(pct(b[2], b[0]), 1) : `<span class="muted">${fmt(pct(b[2], b[0]), 1)}</span>`}</td>`;
+  const nE = n(tot.easy), nH = n(tot.hard), nA = n(all);
+  const rows = THINK.map((k) => `<tr><td>${labels[k]}</td>${cell(tot.easy[k], nE)}${cell(tot.hard[k], nH)}${cell(all[k], nA)}</tr>`).join("");
+  // part des longues réflexions qui tombent en position dure : c'est le biais qui fausse la comparaison naïve
+  const hardShareLong = pct(long(tot.hard)[0], long(all)[0]), hardShareNormal = pct(tot.hard.normal[0], all.normal[0]);
+  const bl = list.flatMap((g) => realBlunders(g).map((b) => ({ g, b })));
+  const blHard = bl.filter((x) => x.b.hard === true), blEasy = bl.filter((x) => x.b.hard === false);
+  const examples = blEasy.filter((x) => x.b.think >= L).sort((x, y) => y.b.think - x.b.think).slice(0, 12);
+  return `<h2>Trop réfléchir fait-il gaffer ?</h2>
+    <p class="note">Le mythe : quand on réfléchit très longtemps sur un coup, on finit par jouer une gaffe. Le piège pour le vérifier :
+      on réfléchit justement plus longtemps dans les positions difficiles, où l'on gaffe plus de toute façon. Les coups sont donc séparés en deux :
+      <b>position dure</b> = un seul coup tient (le 2<sup>e</sup> meilleur coup perd déjà ≥ ${t.HARD_GAP ?? 10} pts de % de gain)
+      <i>et</i> ce coup n'est ni une parade d'échec ni une simple reprise sur la case où l'adversaire vient de prendre ;
+      <b>position simple</b> = tout le reste (plusieurs coups tiennent, ou le seul bon coup est une reprise ou une parade d'échec).
+      Le temps passé est rapporté à <b>ton temps habituel</b> dans la partie (médiane de tes coups), pour comparer bullet, blitz et rapide.
+      Sont exclus : les ${(t.DIFFICULTY_FROM_PLY ?? 11) >> 1} premiers coups, les positions déjà perdues (< ${t.DIFFICULTY_MIN_WP ?? 30} % de gain), le zeitnot (le temps n'y est plus un choix),
+      les misclicks détectés et les coups forcés. Gaffe = perte ≥ ${t.BLUNDER} pts.</p>
+    <div class="card">
+      <p><b>En position simple</b> : ${mythVerdict(compareRates(long(tot.easy), tot.easy.normal))}</p>
+      <p><b>En position dure</b> : ${mythVerdict(compareRates(long(tot.hard), tot.hard.normal))}</p>
+      <p class="muted">Sans séparer les positions, on lirait : ${mythVerdict(compareRates(long(all), all.normal))}
+        Positions dures : ${fmt(hardShareLong)} % de tes longues réflexions, ${fmt(hardShareNormal)} % de tes coups joués en temps normal
+        ${hardShareLong - hardShareNormal >= 3 ? "(tu réfléchis plus quand c'est dur, ce qui gonfle la comparaison naïve)." : "."}</p>
+    </div>
+    <div class="grid2"><div>
+      <table><tr><th class="left" rowspan="2">Temps passé<br><span class="muted">× ton temps habituel</span></th><th colspan="2">Position simple</th><th colspan="2">Position dure</th><th colspan="2">Toutes</th></tr>
+        <tr><th>Coups</th><th>Gaffes /100</th><th>Coups</th><th>Gaffes /100</th><th>Coups</th><th>Gaffes /100</th></tr>${rows}
+        <tr class="group"><td>Total</td>${cell(addB(...THINK.map((k) => tot.easy[k])), nE)}${cell(addB(...THINK.map((k) => tot.hard[k])), nH)}${cell(addB(...THINK.map((k) => all[k])), nA)}</tr></table>
+      <p class="muted small">Grisé : moins de 30 coups, trop peu pour lire le taux. Les pourcentages entre parenthèses répartissent les coups de chaque colonne selon le temps passé.</p>
+    </div><div>
+      <table><tr><th class="left">Tes gaffes (misclicks exclus)</th><th>Nombre</th><th>Part</th></tr>
+        <tr><td>en position dure</td><td>${blHard.length}</td><td>${fmt(pct(blHard.length, blHard.length + blEasy.length))} %</td></tr>
+        <tr><td>en position simple</td><td>${blEasy.length}</td><td>${fmt(pct(blEasy.length, blHard.length + blEasy.length))} %</td></tr>
+        <tr><td class="muted">difficulté non mesurée</td><td class="muted">${bl.length - blHard.length - blEasy.length}</td><td></td></tr></table>
+      ${examples.length ? `<h3>Gaffes en position simple après une longue réflexion</h3><table><tr><th class="left">Partie</th><th class="left">Coup</th><th>Temps</th><th>Perte</th><th class="left">Il fallait</th></tr>
+        ${examples.map(({ g, b }) => `<tr class="click" data-goto="${g.id}/${b.ply}"><td class="left">${date(g.end_time)} vs ${esc(g.opponent)}</td><td class="left">${esc(b.move)}</td>
+          <td>${fmt(b.spent, 0)} s <span class="muted">(${fmt(b.think, 1)}×)</span></td><td class="neg">−${fmt(b.loss)}</td><td class="left">${esc(b.best ?? "?")}</td></tr>`).join("")}</table>` : ""}
+    </div></div>`;
+}
+
 // ---------------------------------------------------------------- vue Temps
 function viewTime() {
   const games = filtered().filter((g) => g.time);
-  let html = `<p class="note">Pendule en % du temps initial. Zeitnot = passer sous ${T().ZEITNOT_PCT} % du temps initial.
+  let html = mythSection(games) + `<h2>Pendule</h2><p class="note">Pendule en % du temps initial. Zeitnot = passer sous ${T().ZEITNOT_PCT} % du temps initial.
     Les deux derniers tableaux comptent tes erreurs (perte ≥ ${T().MISTAKE} pts) et gaffes (≥ ${T().BLUNDER} pts) pour 100 coups, selon le temps qui te restait et le temps passé sur le coup.</p>`;
   for (const [tc, list] of sortedGroups(groupBy(games, (g) => g.time_class))) {
     const lostTime = list.filter((g) => g.result === "L" && g.reason === "timeout");
@@ -527,7 +632,11 @@ function viewTime() {
       </table></div><div>${bucketTable(list, "clock", "Pendule avant le coup", [">50%", "20–50%", "10–20%", "<10%"])}
       <br>${bucketTable(list, "spent", "Temps passé sur le coup", ["<1 s", "1–5 s", "5–15 s", ">15 s"])}</div></div>`;
   }
-  $("#view").innerHTML = html || "<p>Pas de parties avec pendule.</p>";
+  $("#view").innerHTML = games.length ? html : "<p>Pas de parties avec pendule.</p>";
+  document.querySelectorAll("tr[data-goto]").forEach((tr) => (tr.onclick = () => {
+    const [id, ply] = tr.dataset.goto.split("/");
+    location.hash = `#/partie/${id}?ply=${ply}`;
+  }));
 }
 
 function bucketTable(list, kind, title, keys) {
@@ -540,11 +649,11 @@ function bucketTable(list, kind, title, keys) {
 }
 
 // ---------------------------------------------------------------- vue Partie
-async function viewGame(id) {
-  const res = await fetch(`data/games/${id}.json`);
+async function viewGame(id, params) {
+  const res = await fetch(`${DATA}games/${id}.json`);
   if (!res.ok) { $("#view").innerHTML = "<p>Partie introuvable.</p>"; return; }
   const g = (S.game = await res.json());
-  S.ply = 0;
+  S.ply = Math.min(+(params?.get("ply") || 0), g.positions.length);
   const lab = labelOf(g.id);
   const t = T();
   const ex = g.book_exit;
@@ -559,7 +668,9 @@ async function viewGame(id) {
     : masters ? "Toute la partie est restée dans la théorie des maîtres." : "Toute la partie est restée dans les lignes répertoriées.";
   const errLine = (e, mild) => `<div class="err ${mild ? "mild" : ""}"><a class="mv" data-ply="${e.ply}">${esc(e.move)}</a>
     <span class="neg">−${fmt(e.loss)} pts</span> · meilleur : <b>${esc(e.best ?? "?")}</b> · position avant : ${fmt(e.wp_before)} %
-    ${e.spent !== null ? ` · ${fmt(e.spent, 1)} s` : ""}${e.kind ? ` <span class="kind ${e.kind}">${e.kind}</span>` : ""}`;
+    ${e.spent !== null ? ` · ${fmt(e.spent, 1)} s` : ""}${e.think ? ` <span class="muted">(${fmt(e.think, 1)}× ton temps habituel)</span>` : ""}${e.kind ? ` <span class="kind ${e.kind}">${e.kind}</span>` : ""}
+    ${e.hard === true ? ` <span class="kind dure" title="Un seul coup tenait (le 2e meilleur perdait ${fmt(e.gap)} pts), et ce n'était ni une reprise ni une parade d'échec">position dure</span>`
+      : e.hard === false ? ` <span class="kind simple" title="Plusieurs coups tenaient (écart entre les deux meilleurs : ${fmt(e.gap)} pts), ou le seul bon coup était une reprise ou une parade d'échec">position simple</span>` : ""}`;
 
   const blunderHtml = g.blunders.length ? g.blunders.map((b) => {
     const mc = isMisclick(g, b);

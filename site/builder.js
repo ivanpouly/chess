@@ -12,7 +12,7 @@
 // Ce module utilise les globales de app.js (S, esc, fmt, signed, filtered).
 import { Chess } from "./vendor/chess.js";
 
-const REP_KEY = "chess-repertoire-v1";
+const REP_KEY = "chess-repertoire-v1" + KEY_SUFFIX;
 const EVAL_KEY = "chess-evals-v1";
 const LOCAL_DEPTH = 16;
 const MATE_CP = 1000;
@@ -142,7 +142,7 @@ function myGames(sinceOverride) {
 
 async function loadPlayed() {
   try {
-    const r = await fetch("data/played.json", { cache: "no-cache" });
+    const r = await fetch(DATA + "played.json", { cache: "no-cache" });
     if (!r.ok) return;
     B.played = (await r.json()).map(([t, c, score, tc, rated, moves]) => ({
       end_time: t, color: c === "w" ? "white" : "black", score, time_class: tc, rated: !!rated, moves: moves.split(" "),
@@ -705,7 +705,7 @@ function onClick(e) {
 async function view(params) {
   if (!B.loaded) {
     let base = null;
-    try { const r = await fetch("data/repertoire.json", { cache: "no-cache" }); if (r.ok) base = await r.json(); } catch (e) { /* facultatif */ }
+    if (!PLAYER) try { const r = await fetch("data/repertoire.json", { cache: "no-cache" }); if (r.ok) base = await r.json(); } catch (e) { /* facultatif */ }
     loadRep(base);
     await loadPlayed();
     const d = new Date(); d.setMonth(d.getMonth() - 6);

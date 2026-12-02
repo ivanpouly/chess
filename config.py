@@ -14,6 +14,13 @@ TIME_CLASSES = ["bullet", "blitz", "rapid"]  # "daily" exclu : horloge inutile
 RATED_ONLY = False
 SINCE = None            # ex. "2025-01" pour ignorer les mois plus anciens
 
+# Autres joueurs analysés de la même façon, sur une période (mois inclus).
+# Leur site est servi sous site/data/joueurs/<pseudo en minuscules>/ (sélecteur en haut du site).
+# Le cache d'analyse data/analysis/ est partagé : l'id d'une partie chess.com est unique.
+OTHER_PLAYERS = {
+    "BeCareful-MyFriend": {"since": "2025-01", "until": "2025-12"},
+}
+
 # --- Moteur ------------------------------------------------------------------
 STOCKFISH_PATH = None   # None = cherche "stockfish" dans le PATH
 ENGINE_DEPTH = 14       # profondeur par position (14 = bon compromis vitesse/qualité)
@@ -43,6 +50,21 @@ ZEITNOT_PCT = 10        # zeitnot = moins de 10 % du temps initial à la pendule
 MISCLICK_MIN_WP = 40          # win% avant le coup ≥ 40 ...
 MISCLICK_MAX_WP_AFTER = 15    # ... et ≤ 15 après
 MISCLICK_ALT_MAX_LOSS = 10    # le coup voisin perd < 10 points
+
+# --- Difficulté d'une position (le mythe « trop réfléchir = gaffer ») ----------
+# Pour chacun de mes coups à partir du coup 6, dans une position où une gaffe est possible
+# (mon win% ≥ 30), Stockfish donne ses deux meilleurs coups (MultiPV 2, profondeur DIFFICULTY_DEPTH).
+# Position DURE = un seul coup tient (le 2e meilleur perd ≥ HARD_GAP points) ET ce coup n'est ni une
+# parade d'échec ni une reprise sur la case où l'adversaire vient de prendre. Sinon SIMPLE.
+# (Un « coup d'œil » Stockfish à profondeur 1 a été essayé pour juger l'évidence : il trouve aussi
+# des coups positionnels qu'un humain ne voit pas, il classait 85 % des coups uniques comme évidents.)
+DIFFICULTY_DEPTH = 12
+DIFFICULTY_FROM_PLY = 11      # les 5 premiers coups de chaque camp sont exclus (théorie, prémoves)
+DIFFICULTY_MIN_WP = 30        # perdre 30 points demande d'en avoir au moins 30
+HARD_GAP = 10
+# Temps passé sur un coup, rapporté à mon temps habituel (médiane de mes coups dans la partie,
+# zeitnot exclu) : « long » à partir de LONG_THINK fois ce temps.
+LONG_THINK = 2
 
 # --- Théorie -----------------------------------------------------------------
 # Sortie de théorie = premier coup joué dans moins de MASTERS_MIN_GAMES parties

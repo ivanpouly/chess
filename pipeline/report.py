@@ -92,28 +92,76 @@ def time_bucket_spent(seconds):
 
 # --- Misclicks -----------------------------------------------------------------
 
+def my_plies(raw, analysis, cfg):
+    """(mes demi-coups, mon win% après chaque demi-coup)."""
+    me_white = raw["white"]["username"].lower() == cfg.USERNAME.lower()
+    white_first = " b " not in (raw.get("initial_setup") or " w ")
+    wp = [win_pct(cp, me_white) for cp in analysis["cp"]]
+    return [i for i in range(1, len(wp)) if ((i % 2 == 1) == white_first) == me_white], wp
+
+
 def misclick_plies(raw, analysis, cfg):
     """
     Demi-coups où J'AI gaffé (perte ≥ BLUNDER) en passant d'un win% ≥ MISCLICK_MIN_WP
     à ≤ MISCLICK_MAX_WP_AFTER : seuls ceux-là méritent qu'on évalue les coups voisins.
     """
-    me_white = raw["white"]["username"].lower() == cfg.USERNAME.lower()
-    white_first = " b " not in (raw.get("initial_setup") or " w ")
-    wp = [win_pct(cp, me_white) for cp in analysis["cp"]]
-    plies = []
-    for i in range(1, len(wp)):
-        if ((i % 2 == 1) == white_first) != me_white:
-            continue  # coup de l'adversaire
-        if (wp[i - 1] >= cfg.MISCLICK_MIN_WP and wp[i] <= cfg.MISCLICK_MAX_WP_AFTER
-                and wp[i - 1] - wp[i] >= cfg.BLUNDER):
-            plies.append(i)
-    return plies
+    mine, wp = my_plies(raw, analysis, cfg)
+    return [i for i in mine if wp[i - 1] >= cfg.MISCLICK_MIN_WP and wp[i] <= cfg.MISCLICK_MAX_WP_AFTER
+            and wp[i - 1] - wp[i] >= cfg.BLUNDER]
 
 
 def missing_near(raw, analysis, cfg):
     """Demi-coups candidats au misclick dont les coups voisins n'ont pas encore été évalués."""
     near = analysis.get("near", {})
     return [i for i in misclick_plies(raw, analysis, cfg) if str(i) not in near]
+
+
+def difficulty_plies(raw, analysis, cfg):
+    """Mes demi-coups dont on mesure la difficulté : après l'ouverture immédiate, gaffe possible."""
+    mine, wp = my_plies(raw, analysis, cfg)
+    return [i for i in mine if i >= cfg.DIFFICULTY_FROM_PLY and wp[i - 1] >= cfg.DIFFICULTY_MIN_WP]
+
+
+def missing_difficulty(raw, analysis, cfg):
+    diff = analysis.get("diff", {})
+    return [i for i in difficulty_plies(raw, analysis, cfg) if str(i) not in diff]
+
+
+def position_difficulty(entry, board, last_capture, me_white, cfg):
+    """
+    entry = [cp1, cp2, uci1] (voir analyze.difficulty), board = la position avant mon coup,
+    last_capture = case où l'adversaire vient de prendre (ou None).
+    Position DURE : un seul coup tient (le 2e meilleur perd ≥ HARD_GAP points) et ce coup n'est
+    ni une parade d'échec ni une reprise sur la case de la prise adverse (ceux-là se trouvent seuls).
+    Renvoie (dure ?, écart en points entre le meilleur et le 2e coup), ou (None, None) s'il
+    n'y avait qu'un coup légal (pas de choix, donc ni dure ni simple).
+    """
+    cp1, cp2, best = entry[:3]
+    if cp2 is None:
+        return None, None
+    gap = max(0.0, win_pct(cp1, me_white) - win_pct(cp2, me_white))
+    move = chess.Move.from_uci(best)
+    obvious = board.is_check() or (last_capture is not None and move.to_square == last_capture
+                                   and board.is_capture(move))
+    return gap >= cfg.HARD_GAP and not obvious, round(gap, 1)
+
+
+def think_bucket(ratio, cfg):
+    """Temps passé rapporté à mon temps habituel dans la partie."""
+    if ratio < 0.5:
+        return "rapide"
+    if ratio < cfg.LONG_THINK:
+        return "normal"
+    if ratio < 2 * cfg.LONG_THINK:
+        return "long"
+    return "très long"
+
+
+def median(values):
+    v = sorted(values)
+    if not v:
+        return None
+    return v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
 
 
 def intended_move(board, candidates, wp_before, me_white, cfg):
@@ -152,6 +200,7 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
     wp = [win_pct(cp, me_white) for cp in cps]   # wp[i] = mon win% après i demi-coups
 
     near = analysis.get("near", {})
+    diff = analysis.get("diff", {})
     candidates = set(misclick_plies(raw, analysis, cfg))
     exit_ply = masters_exit["ply"] if masters_exit else None
     exit_source = "maîtres" if masters_exit else "lignes"
@@ -161,6 +210,7 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
     named = None            # (eco, nom) de la position nommée la plus profonde
     book_exit = None
     endgame_ply = None
+    last_capture = None     # case de la dernière prise (pour reconnaître une reprise)
 
     for i, node in enumerate(game.mainline(), start=1):
         mover = board.turn
@@ -170,6 +220,10 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
         intended = None
         if i in candidates and str(i) in near:
             intended = intended_move(board, near[str(i)], wp[i - 1], me_white, cfg)
+        hard = gap = None
+        if is_me and str(i) in diff:
+            hard, gap = position_difficulty(diff[str(i)], board, last_capture, me_white, cfg)
+        last_capture = node.move.to_square if board.is_capture(node.move) else None
         board.push(node.move)
 
         # perte de win% pour le camp qui vient de jouer
@@ -206,6 +260,7 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
             "clock": clock, "spent": None if spent is None else round(spent, 1),
             "clock_pct_before": None if clock_before is None else 100 * clock_before / base,
             "intended": intended,
+            "hard": hard, "gap": gap,
         })
 
     n = len(plies)
@@ -260,6 +315,7 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
             entry = error_entry(i, p)
             entry["intended"] = p["intended"]
             entry["kind"] = blunder_kind(entry, cfg)
+            entry["hard"], entry["gap"] = p["hard"], p["gap"]
             blunders.append(entry)
     opp_blunders = [error_entry(i, p) for i, p in enumerate(plies, start=1)
                     if not p["me"] and p["loss"] >= cfg.BLUNDER]
@@ -281,6 +337,25 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
                 b[0] += 1
                 b[1] += p["loss"] >= cfg.MISTAKE
                 b[2] += p["loss"] >= cfg.BLUNDER
+        # Trop réfléchir = gaffer ? Mes coups dont la difficulté est connue, hors zeitnot (le temps
+        # n'y est plus un choix) et hors misclicks, rangés par temps passé rapporté à mon temps
+        # habituel, séparément en position dure et simple : [coups, erreurs, gaffes].
+        calm = [(k, p) for k, p in enumerate(plies, start=1) if p["me"] and p["spent"] is not None
+                and p["clock_pct_before"] >= cfg.ZEITNOT_PCT]
+        habit = median([p["spent"] for k, p in calm if k >= cfg.DIFFICULTY_FROM_PLY])
+        think = {"hard": {}, "easy": {}}
+        if habit is not None:
+            habit = max(habit, 0.5)
+            for _, p in calm:
+                if p["hard"] is None or p["intended"]:
+                    continue
+                p["think"] = round(p["spent"] / habit, 2)
+                b = think["hard" if p["hard"] else "easy"].setdefault(think_bucket(p["think"], cfg), [0, 0, 0])
+                b[0] += 1
+                b[1] += p["loss"] >= cfg.MISTAKE
+                b[2] += p["loss"] >= cfg.BLUNDER
+        for b in blunders:
+            b["think"] = plies[b["ply"] - 1].get("think")
         min_pct = round(100 * min(my_clocks) / base, 1) if my_clocks else None
         time_stats = {
             "base": base, "inc": inc,
@@ -289,6 +364,8 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
             "min_pct": min_pct,
             "zeitnot": min_pct is not None and min_pct < cfg.ZEITNOT_PCT,
             "buckets": buckets,
+            "habit": None if habit is None else round(habit, 1),
+            "think": think,
             "longest": max(([p["spent"], p["label"]] for p in plies if p["me"] and p["spent"] is not None),
                            default=None),
         }

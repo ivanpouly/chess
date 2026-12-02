@@ -10,7 +10,7 @@
 // treeStats, treeBadges, pm, lineStr, moveLabel, expectedScore, WP_PLY.
 import { Chess } from "./vendor/chess.js";
 
-const REP_KEY = "chess-repertoire-v1";
+const REP_KEY = "chess-repertoire-v1" + KEY_SUFFIX;
 const MIN_OPENING = 15;   // parties min. pour juger une ouverture
 const MIN_LINE = 8;       // parties min. pour juger une ligne
 const MIN_FEATURE = 25;   // parties min. pour juger un type de position
@@ -21,7 +21,7 @@ const colorName = (c) => (c === "white" ? "Blancs" : "Noirs");
 async function loadRepertoire() {
   let rep = null;
   try { rep = JSON.parse(localStorage.getItem(REP_KEY) || "null"); } catch (e) { /* ignore */ }
-  if (!rep) {
+  if (!rep && !PLAYER) {
     try { const r = await fetch("data/repertoire.json", { cache: "no-cache" }); if (r.ok) rep = await r.json(); } catch (e) { /* facultatif */ }
   }
   return rep && rep.white && rep.black ? rep : null;

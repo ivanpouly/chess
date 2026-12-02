@@ -11,7 +11,7 @@
 import { Chess } from "./vendor/chess.js";
 import { evalFen, wpOf, fenKey } from "./builder.js";
 
-const KEY = "chess-trainer-v1";
+const KEY = "chess-trainer-v1" + KEY_SUFFIX;
 const DAY = 86400e3;
 const INTERVALS = [0, 1, 3, 7, 16, 35, 90];  // jours, par boîte (boîte 0 = nouvelle)
 const ALT_MAX_LOSS = 5;

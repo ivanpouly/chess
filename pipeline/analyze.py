@@ -80,6 +80,26 @@ def near_moves(engine, pgn_text, plies, depth):
     return result
 
 
+def difficulty(engine, pgn_text, plies, depth):
+    """
+    Pour chaque demi-coup de `plies`, la position AVANT le coup : les deux meilleurs coups
+    (MultiPV 2 à `depth`). Renvoie { "ply": [cp1, cp2, uci1] }, évals du point de vue des
+    Blancs ; cp2 vaut None s'il n'y a qu'un coup légal.
+    """
+    game = chess.pgn.read_game(io.StringIO(pgn_text))
+    board = game.board()
+    wanted = set(plies)
+    result = {}
+    for i, node in enumerate(game.mainline(), start=1):
+        if i in wanted:
+            infos = engine.analyse(board, chess.engine.Limit(depth=depth), multipv=2)
+            cps = [max(-MATE_CP, min(MATE_CP, info["score"].white().score(mate_score=100000))) for info in infos]
+            first = (infos[0].get("pv") or [node.move])[0]
+            result[str(i)] = [cps[0], cps[1] if len(cps) > 1 else None, first.uci()]
+        board.push(node.move)
+    return result
+
+
 def load(gid, cache_dir):
     path = cache_dir / f"{gid}.json"
     return json.loads(path.read_text()) if path.exists() else None

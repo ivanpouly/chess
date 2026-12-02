@@ -3,17 +3,17 @@
 Outil perso, en français : un pipeline Python analyse les parties avec Stockfish et génère un site statique (GitHub Pages). Le dépôt est `ivanpouly/chess` (public) et le site est https://ivanpouly.github.io/chess/. Le détail des méthodes est dans README.md.
 
 ## Structure
-- `config.py` : tous les seuils (win%, gaffes, misclick, théorie). Les pertes sont en points de win% (formule lichess), pas en centipions.
-- `run.py` : point d'entrée. Récupère les parties, les analyse, puis génère `site/data/`.
+- `config.py` : tous les seuils (win%, gaffes, misclick, théorie, difficulté). Les pertes sont en points de win% (formule lichess), pas en centipions. `OTHER_PLAYERS` : autres joueurs analysés sur une période (BeCareful-MyFriend, 2025).
+- `run.py` : point d'entrée. Récupère les parties, les analyse, puis génère `site/data/` (joueur principal) et `site/data/joueurs/<slug>/` (autres joueurs, liste dans `site/data/joueurs.json`). `--jobs N` : N moteurs en parallèle (multiprocessing.Pool, arrêté par terminate() car le fil du moteur python-chess bloque la sortie des processus). `--joueur X` : un seul joueur.
 - `pipeline/fetch.py` : API chess.com, cache dans `data/raw/`.
-- `pipeline/analyze.py` : Stockfish. Une analyse par partie dans `data/analysis/<id>.json`, avec les clés `cp`, `best` et `near` (coups voisins pour le misclick).
-- `pipeline/report.py` : rapport de partie (erreurs, phases, misclick, sortie de théorie).
+- `pipeline/analyze.py` : Stockfish. Une analyse par partie dans `data/analysis/<id>.json`, partagée entre joueurs, avec les clés `cp`, `best`, `near` (coups voisins pour le misclick) et `diff` (MultiPV 2 profondeur 12 avant chacun des coups du joueur suivi : `[cp1, cp2, uci1]`).
+- `pipeline/report.py` : rapport de partie (erreurs, phases, misclick, sortie de théorie). Difficulté : position dure = un seul coup tient (écart ≥ `HARD_GAP`) et ce n'est ni une reprise ni une parade d'échec. `time.think` = coups par difficulté × temps relatif (rapporté à la médiane de la partie) : `[coups, erreurs, gaffes]`. Les gaffes portent `hard`, `gap` et `think`.
 - `pipeline/story.py` : résumé façon chess.com (genre de partie, étiquettes, récit par phase, moment décisif), lu sur la courbe de % de gain. Clé `story` des résumés et du détail.
 - `pipeline/masters.py` : explorateur lichess masters, cache dans `data/masters.json`. La sortie de théorie est le premier coup présent dans moins de 5 parties de maîtres.
 - `pipeline/played.py` : premiers coups (15) de toutes les parties, analysées ou non, dans `site/data/played.json`. Sert à l'explorateur « Tes parties » et à « Ce que tu joues vraiment » (répertoire détecté).
 - `pipeline/openings.py` et `pipeline/openings/` : lignes nommées, utilisées en repli.
 - `site/` : HTML/JS sans build ni framework.
-  - `app.js` : routes `#/…`, vues Parties, Partie, Répertoire (statistiques) et Arbre (ouvertures coup par coup : % de gain au coup 15 vs moyenne de la couleur, score vs attendu Elo, points faibles et forts). Fournit les globales `S`, `esc`, `fmt`, `signed` et `filtered`.
+  - `app.js` : routes `#/…`, vues Parties, Partie (`?ply=` pour ouvrir un coup), Répertoire (statistiques), Arbre (ouvertures coup par coup : % de gain au coup 15 vs moyenne de la couleur, score vs attendu Elo, points faibles et forts) et Temps (en tête : « Trop réfléchir fait-il gaffer ? », dure vs simple). Fournit les globales `S`, `esc`, `fmt`, `signed`, `filtered`, et pour le multi-joueur `PLAYER` (slug de `?joueur=`), `DATA` (préfixe des données) et `KEY_SUFFIX` (ajouté aux clés localStorage).
   - `builder.js` (module ES) : onglet Construire.
     - Échiquier interactif.
     - Explorateur masters.
@@ -35,10 +35,10 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 ## Déploiement
 - `.github/workflows/update.yml` tourne la nuit et à la demande (`gh workflow run update.yml`).
 - Il analyse environ 4 h 30 par lancement, à environ 8 s par partie. Tout l'historique prend environ 33 h, réparties sur plusieurs nuits.
-- Il commite seulement `data/`, puis publie `site/` sur Pages.
+- Il commite seulement `data/`, puis publie `site/` sur Pages. Il traite tous les joueurs ; les nouvelles parties des autres joueurs (période bornée) passent avant l'historique du joueur principal.
 
 ## Pièges
-- Ne jamais versionner `site/data/games.json`, `site/data/games/` (environ 350 Mo) ni `site/data/played.json` : ils sont gitignorés. `labels.json` et `repertoire.json` restent versionnés.
+- Ne jamais versionner `site/data/games.json`, `site/data/games/` (environ 350 Mo), `site/data/played.json`, `site/data/joueurs/` ni `site/data/joueurs.json` : ils sont gitignorés. `labels.json` et `repertoire.json` restent versionnés.
 - Le workflow pousse des commits « Mise à jour des parties ». Lancer `git pull --rebase` avant de pousser.
 - Ne jamais mettre `LICHESS_TOKEN` côté site, car le site est public. Le token sert seulement au pipeline, via le secret GitHub. Le secret n'est pas encore configuré.
 - L'explorateur lichess des joueurs exige une authentification (401). L'explorateur masters et le cloud eval marchent sans token, avec CORS ouvert.

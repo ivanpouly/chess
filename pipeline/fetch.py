@@ -28,8 +28,11 @@ def get_json(url, retries=4):
             raise
 
 
-def fetch_all(username, raw_dir, since=None):
-    """Télécharge les archives mensuelles manquantes. Requêtes en série, jamais en parallèle."""
+def fetch_all(username, raw_dir, since=None, until=None):
+    """
+    Télécharge les archives mensuelles manquantes, de `since` à `until` inclus (« AAAA-MM »).
+    Requêtes en série, jamais en parallèle.
+    """
     raw_dir.mkdir(parents=True, exist_ok=True)
     user = username.lower()
     archives = get_json(f"https://api.chess.com/pub/player/{user}/games/archives")["archives"]
@@ -37,7 +40,7 @@ def fetch_all(username, raw_dir, since=None):
     for url in archives:
         year, month = url.split("/")[-2:]
         name = f"{year}-{month}"
-        if since and name < since:
+        if (since and name < since) or (until and name > until):
             continue
         path = raw_dir / f"{name}.json"
         if path.exists() and url not in recent:

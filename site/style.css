@@ -67,6 +67,8 @@ tr.click:hover td { background: #eef2ff; }
 .kind { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: #eee; margin-left: 6px; }
 .kind.misclick { background: #ede7f6; color: #5e35b1; }
 .kind.zeitnot { background: #fff3e0; color: #e65100; }
+.kind.dure { background: #fce4ec; color: #ad1457; }
+.kind.simple { background: #e8f5e9; color: #2e7d32; }
 .posinfo { font-size: 13px; min-height: 40px; }
 textarea { width: 100%; min-height: 60px; font: inherit; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }

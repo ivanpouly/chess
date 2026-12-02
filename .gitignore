@@ -5,3 +5,5 @@ __pycache__/
 site/data/games.json
 site/data/games/
 site/data/played.json
+site/data/joueurs/
+site/data/joueurs.json
