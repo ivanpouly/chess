@@ -116,3 +116,7 @@ table.expl td, table.expl th { padding: 3px 6px; } .warn { color: #b35c00; }
 
 /* vue Arbre */
 .crumbs a { margin-right: 4px; }
+
+/* Entraînement */
+.tline { font-family: ui-monospace, Menlo, monospace; font-size: 13px; line-height: 1.6; }
+.tfeedback { min-height: 1.6em; margin: 8px 0; font-size: 15px; }

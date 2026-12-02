@@ -20,6 +20,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
     - Éval : cloud eval lichess d'abord, sinon Stockfish WASM local.
     - Répertoire stocké en localStorage (`chess-repertoire-v1`) ; la base vient de `site/data/repertoire.json`.
     - Verdict par ligne.
+  - `trainer.js` (module ES) : onglet Entraînement. Les erreurs d'ouverture (`opening_errors`) deviennent des cartes de répétition espacée (boîtes de Leitner : 1, 3, 7, 16, 35, 90 jours), avec une carte par position. Un autre coup est accepté s'il perd ≤ 5 pts, vérifié via `evalFen` (exporté par builder.js). Progression en localStorage (`chess-trainer-v1`).
   - `vendor/` : chess.js, Stockfish 19 lite single-thread et les pièces cburnett. Garder les fichiers de licence.
 
 ## Commandes

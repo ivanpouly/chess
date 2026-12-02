@@ -625,4 +625,5 @@ async function view(params) {
 }
 
 window.Builder = { view };
+export { evalFen, wpOf, fenKey };  // utilisés par trainer.js
 window.dispatchEvent(new Event("builder-ready"));
