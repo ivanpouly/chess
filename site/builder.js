@@ -23,7 +23,14 @@ const B = {
   check: null, checkGen: 0, posGen: 0, loaded: false,
   played: null,  // premiers coups de toutes tes parties (data/played.json), analysées ou non
   detect: { since: null, min: 5, share: 20 },
+  // réponse adverse automatique : après chacun de tes coups, le site joue une réponse fréquente
+  // theory : la théorie s'arrête sous ce nombre de parties de maîtres ; maxMove : ou à ce coup au plus
+  // (les lignes principales gardent des milliers de parties de maîtres jusqu'au coup 20 et plus)
+  auto: { on: true, src: "masters", theory: 50, maxMove: 12 }, autoGen: 0, autoMsg: "",
 };
+const AUTO_KEY = "chess-builder-auto-v1";
+try { Object.assign(B.auto, JSON.parse(localStorage.getItem(AUTO_KEY) || "{}")); } catch (e) { /* ignore */ }
+const saveAuto = () => { try { localStorage.setItem(AUTO_KEY, JSON.stringify(B.auto)); } catch (e) { /* ignore */ } };
 const q = (sel) => document.querySelector(sel);
 const th = () => S.meta.thresholds || {};
 
@@ -267,6 +274,7 @@ async function addLine() {
   for (const san of line) n = n.m[san] = n.m[san] || { m: {} };
   saveRep();
   drawTree();
+  drawComment();  // la zone de commentaire apparaît maintenant que la ligne existe
   // verdict de l'ordinateur, enregistré sur la feuille de la ligne
   const res = await checkLine();
   if (res && res.key === line.join(" ")) {
@@ -280,7 +288,7 @@ function removeBranch(pathStr) {
   const parent = nodeAt(path.slice(0, -1));
   if (!parent || !confirm(`Supprimer ${path.map((s, i) => moveNo(i, s, i === 0)).join(" ")} et toute la suite ?`)) return;
   delete parent.m[path[path.length - 1]];
-  saveRep(); drawTree(); drawExplorer();
+  saveRep(); drawTree(); drawExplorer(); drawComment();
 }
 
 function treeHTML(node, path) {
@@ -296,7 +304,8 @@ function treeHTML(node, path) {
     }
     const onLine = (pp) => pp.length <= B.cur && pp.every((s, i) => B.line[i] === s);
     html += `<li><button class="del" data-del="${esc([...path, san].join(" "))}" title="supprimer cette branche">×</button> ` +
-      segs.map((pp, k) => `<a class="mv ${onLine(pp) ? "online" : ""}" data-path="${esc(pp.join(" "))}">${esc(moveNo(pp.length - 1, pp[pp.length - 1], k === 0))}</a>`).join(" ") +
+      segs.map((pp, k) => `<a class="mv ${onLine(pp) ? "online" : ""}" data-path="${esc(pp.join(" "))}">${esc(moveNo(pp.length - 1, pp[pp.length - 1], k === 0))}</a>` +
+        (nodeAt(pp)?.c ? ` <span title="${esc(nodeAt(pp).c)}">💬</span>` : "")).join(" ") +
       (n.v ? ` ${verdictBadge(n.v.verdict)}` : "") + treeHTML(n, p) + "</li>";
   }
   return html + "</ul>";
@@ -306,13 +315,14 @@ function pgnMoves(node, ply, forceNo) {
   const kids = Object.entries(node.m);
   if (!kids.length) return "";
   const num = (p, force) => (p % 2 === 0 ? `${p / 2 + 1}. ` : force ? `${(p + 1) / 2}... ` : "");
+  const com = (n) => (n.c ? ` {${n.c.replace(/[{}]/g, "")}}` : "");
   const [s0, c0] = kids[0];
-  let out = num(ply, forceNo) + s0;
+  let out = num(ply, forceNo) + s0 + com(c0);
   for (const [s, c] of kids.slice(1)) {
-    const rest = pgnMoves(c, ply + 1, false);
-    out += ` (${num(ply, true)}${s}${rest ? " " + rest : ""})`;
+    const rest = pgnMoves(c, ply + 1, !!c.c);
+    out += ` (${num(ply, true)}${s}${com(c)}${rest ? " " + rest : ""})`;
   }
-  const rest = pgnMoves(c0, ply + 1, kids.length > 1);
+  const rest = pgnMoves(c0, ply + 1, kids.length > 1 || !!c0.c);
   return rest ? `${out} ${rest}` : out;
 }
 
@@ -320,6 +330,94 @@ function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
   a.download = name; a.click();
+}
+
+// ------------------------------------------------------------------ commentaire de position
+const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+
+// Description automatique de la position, de ton point de vue : matériel, rois, structure de pions, développement.
+function describe(fen) {
+  const c = new Chess(fen), board = c.board(), me = B.color === "white" ? "w" : "b", op = me === "w" ? "b" : "w";
+  const pieces = { w: [], b: [] };
+  board.forEach((row, r) => row.forEach((p, f) => { if (p) pieces[p.color].push({ ...p, sq: "abcdefgh"[f] + (8 - r), f, rank: 8 - r }); }));
+  const out = [];
+  // matériel
+  const mat = (col) => pieces[col].reduce((a, p) => a + VAL[p.type], 0);
+  const diff = mat(me) - mat(op);
+  const bishops = (col) => pieces[col].filter((p) => p.type === "b").length;
+  if (diff === 0) out.push("Matériel égal" + (bishops(me) === 2 && bishops(op) < 2 ? ", et tu as la paire de fous" : bishops(op) === 2 && bishops(me) < 2 ? ", mais l'adversaire a la paire de fous" : "") + ".");
+  else out.push(diff > 0 ? `Tu as ${diff === 1 ? "un pion" : `${diff} points de matériel`} de plus.` : `Tu as ${-diff === 1 ? "un pion" : `${-diff} points de matériel`} de moins${-diff <= 2 && B.cur ? " (gambit ?)" : ""}.`);
+  // rois
+  const kingSide = (col) => {
+    const k = pieces[col].find((p) => p.type === "k");
+    const home = col === "w" ? 1 : 8;
+    if (k.rank !== home) return "roi sorti";
+    return k.f >= 6 ? "petit roque" : k.f <= 2 ? "grand roque" : "roi au centre";
+  };
+  const km = kingSide(me), ko = kingSide(op);
+  out.push(`Ton roi : ${km} ; roi adverse : ${ko}.` + ((km === "petit roque" && ko === "grand roque") || (km === "grand roque" && ko === "petit roque") ? " <b>Roques opposés</b> : course à l'attaque de pions sur les rois." : ""));
+  // pions
+  const pawnFiles = (col) => { const a = Array(8).fill(0); pieces[col].filter((p) => p.type === "p").forEach((p) => a[p.f]++); return a; };
+  const pm = pawnFiles(me), po = pawnFiles(op);
+  const F = (i) => "abcdefgh"[i];
+  const isolated = (a) => a.map((n, i) => (n && !(a[i - 1] || 0) && !(a[i + 1] || 0) ? F(i) : null)).filter(Boolean);
+  const doubled = (a) => a.map((n, i) => (n > 1 ? F(i) : null)).filter(Boolean);
+  const passed = (col, other) => pieces[col].filter((p) => p.type === "p" && !pieces[other].some((o) => o.type === "p" && Math.abs(o.f - p.f) <= 1 &&
+    (col === "w" ? o.rank > p.rank : o.rank < p.rank))).map((p) => p.sq);
+  const facts = (who, a, col, other) => {
+    const x = [];
+    if (isolated(a).length) x.push(`pion${isolated(a).length > 1 ? "s" : ""} isolé${isolated(a).length > 1 ? "s" : ""} en ${isolated(a).join(", ")}`);
+    if (doubled(a).length) x.push(`pions doublés en ${doubled(a).join(", ")}`);
+    if (passed(col, other).length) x.push(`pion${passed(col, other).length > 1 ? "s" : ""} passé${passed(col, other).length > 1 ? "s" : ""} en ${passed(col, other).join(", ")}`);
+    return x.length ? `${who} : ${x.join(", ")}.` : "";
+  };
+  out.push(facts("Toi", pm, me, op), facts("Adversaire", po, op, me));
+  const open = pm.map((n, i) => (!n && !po[i] ? F(i) : null)).filter(Boolean);
+  const halfMe = pm.map((n, i) => (!n && po[i] ? F(i) : null)).filter(Boolean);
+  if (open.length) out.push(`Colonne${open.length > 1 ? "s" : ""} ouverte${open.length > 1 ? "s" : ""} : ${open.join(", ")}.`);
+  if (halfMe.length) out.push(`Colonne${halfMe.length > 1 ? "s" : ""} semi-ouverte${halfMe.length > 1 ? "s" : ""} pour toi : ${halfMe.join(", ")}.`);
+  // centre
+  const center = (col) => pieces[col].filter((p) => p.type === "p" && ["d4", "e4", "d5", "e5"].includes(p.sq)).map((p) => p.sq);
+  const cm = center(me), co = center(op);
+  if (cm.length || co.length) out.push(`Centre : ${cm.length ? `tes pions ${cm.join(", ")}` : "aucun pion à toi"}, ${co.length ? `pions adverses ${co.join(", ")}` : "aucun pion adverse"}.`);
+  // développement
+  const undeveloped = (col) => {
+    const home = col === "w" ? ["b1", "g1", "c1", "f1"] : ["b8", "g8", "c8", "f8"];
+    return pieces[col].filter((p) => (p.type === "n" || p.type === "b") && home.includes(p.sq)).length;
+  };
+  const um = undeveloped(me), uo = undeveloped(op);
+  if (um || uo) out.push(`Pièces mineures pas encore sorties : toi ${um}, adversaire ${uo}.`);
+  return out.filter(Boolean);
+}
+
+async function drawComment() {
+  const el = q("#bcomment");
+  if (!el) return;
+  const gen = B.posGen, fen = gameAt(B.cur).fen(), path = B.line.slice(0, B.cur), node = path.length ? nodeAt(path) : null;
+  const facts = describe(fen);
+  const noteBox = !path.length ? "" : node
+    ? `<label class="small">Ton commentaire (gardé dans le répertoire, exporté en PGN)</label>
+       <textarea id="bnote" rows="3" placeholder="Plans, idées, pièges à retenir…">${esc(node.c || "")}</textarea>`
+    : `<p class="muted small">Ajoute la ligne au répertoire pour pouvoir y écrire ton commentaire.</p>`;
+  el.innerHTML = `<h3 style="margin-top:0">La position ${path.length ? `après ${esc(moveNo(path.length - 1, path[path.length - 1], true))}` : "initiale"}</h3>
+    <p id="bcomm-eval" class="muted">évaluation…</p><ul class="facts">${facts.map((f) => `<li>${f}</li>`).join("")}</ul>${noteBox}`;
+  const ta = q("#bnote");
+  if (ta) ta.oninput = () => { const n = nodeAt(path); if (n) { n.c = ta.value.trim() || undefined; saveRep(); } };
+  const [e, d] = await Promise.all([evalFen(fen, () => gen !== B.posGen), masters(fen)]);
+  if (gen !== B.posGen || !q("#bcomm-eval")) return;
+  const meWhite = B.color === "white", parts = [];
+  if (e) {
+    const w = wpOf(e.cp, meWhite);
+    const verdict = w >= 70 ? "tu as un net avantage" : w >= 58 ? "tu es un peu mieux" : w > 42 ? "c'est équilibré" : w > 30 ? "l'adversaire est un peu mieux" : "l'adversaire a un net avantage";
+    parts.push(`L'ordi : <b>${signed((meWhite ? 1 : -1) * e.cp / 100, 1)}</b> pour toi, ${verdict} (${fmt(w)} % de gain).`);
+  }
+  if (d) {
+    const total = d.white + d.draws + d.black;
+    if (total) parts.push(`${total.toLocaleString("fr-CH")} parties de maîtres, score de ton camp ${fmt(100 * ((meWhite ? d.white : d.black) + d.draws / 2) / total)} % (nulles ${fmt(100 * d.draws / total)} %).`);
+    else parts.push("Aucune partie de maîtres : tu es hors théorie.");
+  }
+  q("#bcomm-eval").innerHTML = parts.join(" ") || "Pas d'évaluation disponible.";
+  q("#bcomm-eval").classList.remove("muted");
 }
 
 // ------------------------------------------------------------------ vérification d'une ligne
@@ -463,7 +561,7 @@ function drawTree() {
 
 function refresh() {
   B.sel = null;
-  drawBoard(); drawLine(); drawTree(); drawPosInfo(); drawExplorer(); drawDetected();
+  drawBoard(); drawLine(); drawTree(); drawPosInfo(); drawExplorer(); drawDetected(); drawAuto(); drawComment();
   if (B.check && B.check.rows && B.check.key !== B.line.slice(0, B.cur).join(" ")) { B.check = null; }
   drawCheck();
   const p = new URLSearchParams({ couleur: B.color });
@@ -472,15 +570,89 @@ function refresh() {
 }
 
 // ------------------------------------------------------------------ interactions
-function play(san) {
+function play(san, fromAuto) {
   const c = gameAt(B.cur);
   let m;
   try { m = c.move(san); } catch (e) { return false; }
+  const mine = (B.cur % 2 === 0) === (B.color === "white");
   if (B.line[B.cur] !== m.san) B.line = [...B.line.slice(0, B.cur), m.san];
   B.cur++;
+  if (!fromAuto) B.autoMsg = "";
   refresh();
+  if (mine && B.auto.on && B.cur === B.line.length) setTimeout(autoReply, 250);
   return true;
 }
+
+// ------------------------------------------------------------------ réponse adverse automatique
+// Coups adverses dans la position : explorateur masters, ou les coups que tes adversaires t'ont joués.
+async function opponentMoves(fen, prefix) {
+  if (B.auto.src === "mine") {
+    const counts = new Map();
+    for (const g of myGames()) {
+      if (g.color !== B.color || g.moves.length <= prefix.length || !prefix.every((s, i) => g.moves[i] === s)) continue;
+      const s = g.moves[prefix.length];
+      counts.set(s, (counts.get(s) || 0) + 1);
+    }
+    return [...counts.entries()].map(([san, n]) => ({ san, n })).sort((a, b) => b.n - a.n);
+  }
+  const d = await masters(fen);
+  return d ? d.moves.map((m) => ({ san: m.san, n: m.white + m.draws + m.black })) : null;
+}
+const srcName = () => (B.auto.src === "mine" ? "de tes parties" : "de maîtres");
+
+// La réponse la plus fréquente que ton répertoire ne prépare pas encore (≥ 5 % des parties),
+// sinon la plus fréquente : en rejouant la ligne, tu couvres les réponses une à une.
+async function autoReply() {
+  const gen = ++B.autoGen, prefix = B.line.slice(0, B.cur), fen = gameAt(B.cur).fen();
+  const cands = await opponentMoves(fen, prefix);
+  if (gen !== B.autoGen || B.cur !== B.line.length || B.line.join(" ") !== prefix.join(" ")) return;  // l'utilisateur a bougé
+  if (cands === null) { B.autoMsg = "Explorateur masters injoignable : joue la réponse adverse toi-même."; return drawAuto(); }
+  const total = cands.reduce((a, c) => a + c.n, 0);
+  if (!total) {
+    B.autoMsg = `<b>Fin de la théorie</b> : plus aucune partie ${srcName()} dans cette position. Note ce que tu en retiens ci-dessous.`;
+    return drawAuto();
+  }
+  const node = nodeAt(prefix), prepared = node ? Object.keys(node.m) : [];
+  const pick = cands.find((c) => !prepared.includes(c.san) && c.n / total >= 0.05) || cands[0];
+  const others = cands.filter((c) => c !== pick && !prepared.includes(c.san) && c.n / total >= 0.05);
+  B.autoMsg = `Réponse adverse automatique : <b>${esc(moveNo(prefix.length, pick.san, true))}</b> (${fmt(100 * pick.n / total)} % des ${total.toLocaleString("fr-CH")} parties ${srcName()})` +
+    (others.length ? ` · autres réponses fréquentes pas encore préparées : ${others.slice(0, 4).map((c) => `<a class="play-alt" data-alt="${esc(c.san)}">${esc(c.san)}</a> ${fmt(100 * c.n / total)} %`).join(", ")}` : "") +
+    (total < B.auto.theory && B.auto.src === "masters" ? ` · <b>fin de la théorie</b> (moins de ${B.auto.theory} parties de maîtres)` : "");
+  play(pick.san, true);
+}
+
+// Joue la ligne principale des maîtres (ton coup de répertoire quand tu en as un) jusqu'à la fin de la théorie.
+async function toTheoryEnd() {
+  const min = B.auto.theory, gen = ++B.autoGen;
+  B.autoMsg = `<span class="muted">Recherche de la fin de la théorie…</span>`; drawAuto();
+  let stop = "seuil";
+  for (let k = 0; k < 60; k++) {
+    if (B.cur >= 2 * B.auto.maxMove) { stop = "coup"; break; }
+    const c = gameAt(B.cur), d = await masters(c.fen());
+    if (gen !== B.autoGen) return;
+    const total = d ? d.white + d.draws + d.black : 0;
+    if (!d || total < min || !d.moves.length) break;
+    const mine = (B.cur % 2 === 0) === (B.color === "white");
+    const node = nodeAt(B.line.slice(0, B.cur));
+    const repMove = mine && node ? Object.keys(node.m).find((s) => d.moves.some((m) => m.san === s)) : null;
+    const san = repMove || d.moves[0].san;
+    B.line = [...B.line.slice(0, B.cur), san];
+    B.cur++;
+  }
+  const d = await masters(gameAt(B.cur).fen()), total = d ? d.white + d.draws + d.black : 0;
+  B.autoMsg = `<b>${stop === "coup" ? `Coup ${B.auto.maxMove} atteint` : "Fin de la théorie"}</b> après ${esc(moveNo(B.cur - 1, B.line[B.cur - 1] || "", true))} :
+    ${total.toLocaleString("fr-CH")} partie${total > 1 ? "s" : ""} de maîtres dans cette position${stop === "coup" ? "" : ` (seuil ${min})`}.
+    Ligne principale des maîtres${Object.keys(B.rep[B.color].m).length ? ", avec tes coups de répertoire quand ils y sont" : ""}. Reviens en arrière (◀) pour changer un coup.`;
+  refresh();
+}
+
+// Au début d'une ligne avec les Noirs, c'est à l'adversaire : le site joue son premier coup.
+function autoIfOpponentToMove() {
+  const mine = (B.cur % 2 === 0) === (B.color === "white");
+  if (B.auto.on && !mine && B.cur === B.line.length) setTimeout(autoReply, 250);
+}
+
+function drawAuto() { const el = q("#bauto"); if (el) el.innerHTML = B.autoMsg; }
 
 function tryMove(from, to) {
   const moves = gameAt(B.cur).moves({ square: from, verbose: true }).filter((m) => m.to === to);
@@ -556,12 +728,24 @@ async function view(params) {
           <label>Répertoire <select id="bcolor"><option value="white">Blancs</option><option value="black" ${B.color === "black" ? "selected" : ""}>Noirs</option></select></label>
           <button id="bnew" title="revenir à la position initiale">Nouvelle ligne</button>
         </div>
+        <div class="autobar">
+          <label title="Après chacun de tes coups, le site joue une réponse adverse fréquente (d'abord celles que ton répertoire ne prépare pas encore)">
+            <input type="checkbox" id="bauto-on" ${B.auto.on ? "checked" : ""}> Réponse adverse auto</label>
+          <select id="bauto-src"><option value="masters">des maîtres</option><option value="mine" ${B.auto.src === "mine" ? "selected" : ""}>de tes adversaires</option></select>
+        </div>
+        <div class="autobar">
+          <button id="btheory" title="Jouer la ligne principale des maîtres (avec tes coups de répertoire) jusqu'à la fin de la théorie">⏩ Fin de la théorie</button>
+          <label title="La théorie s'arrête quand la position compte moins de parties de maîtres que ce seuil">sous <select id="btheory-min">${[5, 20, 50, 100, 500].map((k) => `<option ${k === B.auto.theory ? "selected" : ""}>${k}</option>`).join("")}</select> parties</label>
+          <label title="Ou au plus tard à ce coup">ou au coup <select id="btheory-max">${[6, 8, 10, 12, 15, 20, 30].map((k) => `<option ${k === B.auto.maxMove ? "selected" : ""}>${k}</option>`).join("")}</select></label>
+        </div>
         <div id="bboard" class="iboard"></div>
         <div class="navbtns"><button data-go="first">⏮</button><button data-go="prev">◀</button><button data-go="next">▶</button><button data-go="last">⏭</button></div>
         <div class="posinfo" id="bpos"></div>
+        <div class="posinfo" id="bauto"></div>
       </div>
       <div class="card"><div id="bline" class="bline"></div>
         <div class="actions"><button id="badd" class="primary">Ajouter au répertoire</button> <button id="bcheckbtn">Vérifier avec l'ordi</button></div></div>
+      <div class="card" id="bcomment"></div>
     </div>
     <div>
       <div class="card"><h3 style="margin-top:0">L'ordi juge la ligne</h3><div id="bcheck"></div></div>
@@ -593,7 +777,10 @@ async function view(params) {
   </div>`;
 
   const colorName = () => (B.color === "white" ? "Blancs" : "Noirs");
-  q("#bcolor").onchange = (e) => { B.color = e.target.value; B.check = null; q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName(); refresh(); };
+  q("#bcolor").onchange = (e) => {
+    B.color = e.target.value; B.check = null; B.line = []; B.cur = 0; B.autoMsg = "";
+    q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName(); refresh(); autoIfOpponentToMove();
+  };
   q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName();
   q("#ddsince").onchange = (e) => { B.detect.since = e.target.value || null; drawDetected(); };
   q("#ddmin").onchange = (e) => { B.detect.min = Math.max(1, +e.target.value || 5); drawDetected(); };
@@ -603,9 +790,15 @@ async function view(params) {
     if (!confirm(`Remplacer tout ton répertoire ${colorName()} par ce que tu joues vraiment ? (pense à l'exporter avant)`)) return;
     B.rep[B.color] = stripStats(B.detected); saveRep(); refresh();
   };
-  q("#bnew").onclick = () => { B.line = []; B.cur = 0; B.check = null; refresh(); };
+  q("#bnew").onclick = () => { B.line = []; B.cur = 0; B.check = null; B.autoMsg = ""; refresh(); autoIfOpponentToMove(); };
   q("#badd").onclick = addLine;
   q("#bcheckbtn").onclick = checkLine;
+  q("#bauto-on").onchange = (e) => { B.auto.on = e.target.checked; saveAuto(); autoIfOpponentToMove(); };
+  q("#bauto-src").onchange = (e) => { B.auto.src = e.target.value; saveAuto(); };
+  q("#btheory").onclick = toTheoryEnd;
+  q("#btheory-min").onchange = (e) => { B.auto.theory = +e.target.value; saveAuto(); };
+  q("#btheory-max").onchange = (e) => { B.auto.maxMove = +e.target.value; saveAuto(); };
+  q("#bauto").onclick = (e) => { const a = e.target.closest("[data-alt]"); if (a) { goTo(B.cur - 1); B.autoMsg = ""; play(a.dataset.alt, true); } };
   q("#bexport").onclick = () => download("repertoire.json", JSON.stringify(B.rep, null, 1), "application/json");
   q("#bpgn").onclick = () => {
     const parts = [];
@@ -621,6 +814,7 @@ async function view(params) {
   };
   bindBoard();
   refresh();
+  if (!B.line.length) autoIfOpponentToMove();
   if (B.cur) checkLine();
 }
 
