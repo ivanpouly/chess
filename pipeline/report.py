@@ -316,6 +316,9 @@ def build(raw, analysis, book, cfg, gid, masters_exit=None):
             entry["intended"] = p["intended"]
             entry["kind"] = blunder_kind(entry, cfg)
             entry["hard"], entry["gap"] = p["hard"], p["gap"]
+            # position avant la gaffe et coup précédent : exercices de l'onglet Entraînement
+            entry["fen"] = plies[i - 2]["fen"] if i >= 2 else game.board().fen()
+            entry["prev"] = plies[i - 2]["uci"] if i >= 2 else None
             blunders.append(entry)
     opp_blunders = [error_entry(i, p) for i, p in enumerate(plies, start=1)
                     if not p["me"] and p["loss"] >= cfg.BLUNDER]

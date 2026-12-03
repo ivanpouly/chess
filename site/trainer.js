@@ -1,9 +1,11 @@
-// « Entraînement » : tes erreurs d'ouverture (perte ≥ INACCURACY dans les 15 premiers coups) en cartes de
-// répétition espacée. Une carte = une position où tu t'es trompé (fusionnée si elle revient dans
-// plusieurs parties). Tu dois trouver le bon coup.
+// « Entraînement » : des positions où tu t'es trompé, en cartes de répétition espacée. Trois séries :
+//   - ouverture : erreurs d'ouverture (perte ≥ INACCURACY dans les 15 premiers coups) ;
+//   - dures : gaffes en position dure (un seul coup tenait, ni reprise ni parade d'échec) : trouve-le ;
+//   - simples : gaffes en position simple (plusieurs coups tenaient) : joue un coup qui tient.
+// Une carte = une position (fusionnée si elle revient dans plusieurs parties). Misclicks exclus.
 //
 // Bonne réponse : le meilleur coup de l'analyse (Stockfish profondeur 14), ou tout autre coup qui ne perd
-// pas plus de ALT_MAX_LOSS pts de % de gain (vérifié par l'éval cloud lichess / Stockfish du navigateur).
+// pas plus que le seuil de la série (vérifié par l'éval cloud lichess / Stockfish du navigateur).
 //
 // Répétition espacée façon Leitner : bonne réponse du premier coup → boîte suivante (intervalle plus long),
 // erreur → retour en boîte 1, et la carte revient plus tard dans la séance.
@@ -14,12 +16,19 @@ import { evalFen, wpOf, fenKey } from "./builder.js";
 const KEY = "chess-trainer-v1" + KEY_SUFFIX;
 const DAY = 86400e3;
 const INTERVALS = [0, 1, 3, 7, 16, 35, 90];  // jours, par boîte (boîte 0 = nouvelle)
-const ALT_MAX_LOSS = 5;
+// Séries : seuil d'un autre coup accepté (pts de % de gain). Pour les gaffes, 10 = la définition de
+// « un coup qui tient » (report.py, HARD_GAP).
+const SERIES = {
+  ouverture: { label: "Erreurs d'ouverture", alt: 5 },
+  dures: { label: "Gaffes en position dure", alt: 10 },
+  simples: { label: "Gaffes en position simple", alt: 10 },
+};
+const altMax = () => SERIES[T.opts.series].alt;
 const REQUEUE_AFTER = 3;  // une carte ratée revient après 3 autres
 
 const T = {
-  state: { cards: {}, day: null, newToday: 0, newPerDay: 15 },
-  opts: { color: "", minSeen: 1 },
+  state: { cards: {}, day: null, newToday: 0, newBySeries: {}, newPerDay: 15 },
+  opts: { color: "", minSeen: 1, series: "ouverture" },
   queue: [], card: null, sel: null, dragFrom: null, phase: "ask", feedback: "", firstTry: true, played: null,
   session: { ok: 0, ko: 0 },
 };
@@ -29,12 +38,54 @@ const sanOf = (label) => label.replace(/^\d+\.(\.\.)?/, "");
 
 function load() {
   try { Object.assign(T.state, JSON.parse(localStorage.getItem(KEY) || "{}")); } catch (e) { /* ignore */ }
-  if (T.state.day !== today()) { T.state.day = today(); T.state.newToday = 0; }
+  if (T.state.day !== today()) { T.state.day = today(); T.state.newToday = 0; T.state.newBySeries = {}; }
+  T.state.newBySeries = T.state.newBySeries || {};
 }
+// nouvelles cartes du jour, par série (newToday : ancien compteur, celui des ouvertures)
+const newToday = () => (T.state.newBySeries[T.opts.series] ?? (T.opts.series === "ouverture" ? T.state.newToday : 0));
+const bumpNew = () => { T.state.newBySeries[T.opts.series] = newToday() + 1; };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(T.state)); } catch (e) { /* ignore */ } };
 
 // ------------------------------------------------------------------ cartes
 function buildCards() {
+  return T.opts.series === "ouverture" ? openingCards() : blunderCards(T.opts.series === "dures");
+}
+
+// Dernier coup joué avant une position (pour le surligner), à partir d'une ligne de coups SAN.
+function lastOf(line) {
+  if (!line.length) return null;
+  const g = new Chess();
+  for (const s of line) g.move(s);
+  const m = g.history({ verbose: true }).slice(-1)[0];
+  return { from: m.from, to: m.to };
+}
+
+// Gaffes (misclicks exclus) en position dure ou simple ; il faut la position avant le coup (fen).
+function blunderCards(hard) {
+  const cards = new Map();
+  for (const g of filtered()) {
+    if (T.opts.color && g.color !== T.opts.color) continue;
+    for (const b of realBlunders(g)) {
+      if (!b.fen || !b.best || b.hard !== hard) continue;
+      const key = fenKey(b.fen);
+      let card = cards.get(key);
+      if (!card) {
+        card = { key, fen: b.fen, line: [], prev: b.prev ? { from: b.prev.slice(0, 2), to: b.prev.slice(2, 4) } : null,
+          color: g.color, best: b.best, wrong: {}, games: [], loss: 0, last: 0, wpBefore: b.wp_before, gap: b.gap, ply: b.ply, move: b.move,
+          where: `${date(g.end_time)} contre ${g.opponent}` };
+        cards.set(key, card);
+      }
+      const played = sanOf(b.move);
+      card.wrong[played] = (card.wrong[played] || 0) + 1;
+      card.games.push(g.id);
+      card.loss = Math.max(card.loss, b.loss);
+      if (g.end_time > card.last) card.last = g.end_time;
+    }
+  }
+  return [...cards.values()].filter((c) => c.games.length >= T.opts.minSeen);
+}
+
+function openingCards() {
   const cards = new Map();
   for (const g of filtered()) {
     if (!g.moves || (T.opts.color && g.color !== T.opts.color)) continue;
@@ -46,7 +97,7 @@ function buildCards() {
       const key = fenKey(c.fen());
       let card = cards.get(key);
       if (!card) {
-        card = { key, fen: c.fen(), line, color: g.color, best: e.best, wrong: {}, games: [], loss: 0, last: 0, wpBefore: e.wp_before };
+        card = { key, fen: c.fen(), line, prev: lastOf(line), color: g.color, best: e.best, wrong: {}, games: [], loss: 0, last: 0, wpBefore: e.wp_before };
         cards.set(key, card);
       }
       const played = sanOf(e.move);
@@ -68,7 +119,7 @@ function buildQueue() {
   // nouvelles : d'abord les positions qui reviennent souvent, puis les plus récentes (ton répertoire actuel)
   const fresh = all.filter((c) => !progress(c))
     .sort((a, b) => b.games.length - a.games.length || b.last - a.last);
-  const left = Math.max(0, T.state.newPerDay - T.state.newToday);
+  const left = Math.max(0, T.state.newPerDay - newToday());
   T.all = all;
   T.freshLeft = fresh.length;
   T.queue = [...due, ...fresh.slice(0, left).map((c) => ({ ...c, isNew: true }))];
@@ -76,7 +127,7 @@ function buildQueue() {
 
 function grade(card, ok) {
   const p = T.state.cards[card.key] || { box: 0, reps: 0, lapses: 0 };
-  if (card.isNew && !T.state.cards[card.key]) T.state.newToday++;
+  if (card.isNew && !T.state.cards[card.key]) bumpNew();
   p.reps++;
   if (ok) p.box = Math.min(INTERVALS.length - 1, p.box + 1);
   else { p.box = 1; p.lapses++; }
@@ -93,7 +144,7 @@ const pieceSrc = (p) => `vendor/pieces/cburnett/${p.color}${p.type.toUpperCase()
 function drawBoard(highlight) {
   const c = new Chess(T.card.fen), flip = T.card.color === "black";
   const targets = T.sel && T.phase === "ask" ? c.moves({ square: T.sel, verbose: true }).map((m) => m.to) : [];
-  const last = T.card.line.length ? (() => { const g = new Chess(); for (const s of T.card.line) g.move(s); return g.history({ verbose: true }).slice(-1)[0]; })() : null;
+  const last = T.card.prev;
   let html = "";
   for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
     const file = flip ? 7 - f : f, rank = flip ? r + 1 : 8 - r;
@@ -156,7 +207,7 @@ async function answer(san) {
   if (T.card !== card) return;
   if (!before || !after) return finish(false, `Impossible de vérifier ${esc(san)} (pas d'évaluation disponible).`);
   const loss = wpOf(before.cp, meWhite) - wpOf(after.cp, meWhite);
-  if (loss <= ALT_MAX_LOSS) return finish(true, `<b class="pos">${esc(san)} est bon aussi</b> (−${fmt(Math.max(0, loss), 1)} pt de % de gain). Le coup de l'analyse : <b>${esc(card.best)}</b>.`);
+  if (loss <= altMax()) return finish(true, `<b class="pos">${esc(san)} est bon aussi</b> (−${fmt(Math.max(0, loss), 1)} pt de % de gain). Le coup de l'analyse : <b>${esc(card.best)}</b>.`);
   return finish(false, `<b class="neg">${esc(san)} perd ${fmt(loss)} pts de % de gain.</b>`);
 }
 
@@ -201,7 +252,7 @@ function stats() {
     total: all.length, seen: seen.length,
     due: all.filter((c) => isDue(c, now)).length,
     mastered: seen.filter((c) => progress(c).box >= 4).length,
-    newLeft: Math.min(T.freshLeft ?? 0, Math.max(0, T.state.newPerDay - T.state.newToday)),
+    newLeft: Math.min(T.freshLeft ?? 0, Math.max(0, T.state.newPerDay - newToday())),
   };
 }
 
@@ -213,10 +264,12 @@ function draw(skipBoard) {
   const p = progress(card);
   const games = [...new Set(card.games)];
   q("#tinfo").innerHTML = `
-    <p><b>Tu as les ${card.color === "white" ? "Blancs" : "Noirs"}.</b> Trouve le meilleur coup.
+    <p><b>Tu as les ${card.color === "white" ? "Blancs" : "Noirs"}.</b> ${T.opts.series === "dures" ? "Un seul coup tient : trouve-le."
+      : T.opts.series === "simples" ? "Plusieurs coups tiennent : joue-en un sans gaffer." : "Trouve le meilleur coup."}
       ${card.isNew ? `<span class="tag">nouvelle</span>` : card.retry ? `<span class="tag t-gaffe">à refaire</span>` : `<span class="tag">boîte ${p ? p.box : 0}</span>`}</p>
-    <p class="tline">${card.line.map((m, i) => esc(moveLbl(i, m, i === 0))).join(" ") || "Position initiale"}</p>
-    <p class="muted small">Position où tu t'es trompé dans ${games.length} partie${games.length > 1 ? "s" : ""}.
+    ${T.opts.series === "ouverture" ? `<p class="tline">${card.line.map((m, i) => esc(moveLbl(i, m, i === 0))).join(" ") || "Position initiale"}</p>`
+      : `<p class="tline">Coup ${Math.ceil(card.ply / 2)} · ton % de gain : ${fmt(card.wpBefore)} %</p>`}
+    <p class="muted small">Position où tu t'es trompé dans ${games.length} partie${games.length > 1 ? "s" : ""}${card.where ? ` (${esc(card.where)})` : ""}.
       ${T.phase !== "ask" ? `En partie tu as joué : ${Object.entries(card.wrong).map(([m, n]) => `<b>${esc(m)}</b>${n > 1 ? ` (${n}×)` : ""}`).join(", ")} ; perte jusqu'à ${fmt(card.loss)} pts.` : ""}</p>
     <div class="tfeedback">${T.phase === "checking" ? `<span class="muted">Vérification de ${esc(T.played)} avec l'ordi…</span>` : T.feedback}</div>
     <div class="actions">
@@ -224,7 +277,9 @@ function draw(skipBoard) {
       ${T.phase === "wrong" ? `<button id="tretry">Réessayer</button> <button id="tshow">Voir la solution</button>` : ""}
       ${T.phase === "done" || T.phase === "wrong" ? `<button id="tnext" class="primary">Suivante ➜</button>` : ""}
     </div>
-    ${T.phase !== "ask" && T.phase !== "checking" ? `<p class="small">
+    ${T.phase !== "ask" && T.phase !== "checking" && T.opts.series !== "ouverture" ? `<p class="small">
+      <a href="#/partie/${esc(games[0])}?ply=${card.ply - 1}">voir la partie</a></p>` : ""}
+    ${T.phase !== "ask" && T.phase !== "checking" && T.opts.series === "ouverture" ? `<p class="small">
       <a href="#/partie/${esc(games[games.length - 1])}">voir la partie</a> ·
       <a href="#/construire?${new URLSearchParams({ couleur: card.color, ligne: [...card.line, card.best].join(" ") })}">ouvrir la ligne dans Construire</a> ·
       <a href="#/arbre?${new URLSearchParams({ couleur: card.color, ligne: card.line.join(" ") })}">voir dans l'Arbre</a></p>` : ""}`;
@@ -238,7 +293,9 @@ function draw(skipBoard) {
 function render() {
   if (!T.card) {
     const s = stats();
-    q("#tmain").innerHTML = `<div class="card"><h3 style="margin-top:0">${s.total ? "C'est tout pour aujourd'hui 🎉" : "Aucune erreur d'ouverture avec ces filtres."}</h3>
+    const none = T.opts.series === "ouverture" ? "Aucune erreur d'ouverture avec ces filtres."
+      : "Aucune gaffe de ce type avec ces filtres (la difficulté des positions est calculée par run.py ; les parties pas encore traitées n'apparaissent pas).";
+    q("#tmain").innerHTML = `<div class="card"><h3 style="margin-top:0">${s.total ? "C'est tout pour aujourd'hui 🎉" : none}</h3>
       <p>${s.total ? `Reviens demain pour les révisions. Tu peux aussi augmenter le nombre de nouvelles positions par jour ci-dessus.` : ""}</p></div>`;
     draw();
     return;
@@ -262,13 +319,21 @@ function view(params) {
   if (!bound) { document.addEventListener("keydown", onKey); bound = true; }
   T.opts.color = params.get("couleur") || "";
   T.opts.minSeen = +(params.get("vu") || 1);
+  T.opts.series = SERIES[params.get("serie")] ? params.get("serie") : "ouverture";
   const set = (k, v) => { if (v === "" || v === "1" && k === "vu") params.delete(k); else params.set(k, v); location.hash = "#/entrainement?" + params.toString(); };
 
-  q("#view").innerHTML = `<p class="note">Tes erreurs d'ouverture (perte ≥ ${S.meta.thresholds?.INACCURACY ?? 10} pts de % de gain dans les 15 premiers coups),
+  const th = S.meta.thresholds || {};
+  const what = {
+    ouverture: `Tes erreurs d'ouverture (perte ≥ ${th.INACCURACY ?? 10} pts de % de gain dans les 15 premiers coups)`,
+    dures: `Tes gaffes (perte ≥ ${th.BLUNDER ?? 30} pts) en <b>position dure</b> : un seul coup tenait (le 2<sup>e</sup> meilleur perdait déjà ≥ ${th.HARD_GAP ?? 10} pts), et ce n'était ni une reprise ni une parade d'échec. De vrais exercices de calcul`,
+    simples: `Tes gaffes (perte ≥ ${th.BLUNDER ?? 30} pts) en <b>position simple</b> : plusieurs coups tenaient, ou le seul bon coup était une reprise ou une parade d'échec. Des exercices de vigilance : vérifie ce que ton coup laisse à l'adversaire`,
+  }[T.opts.series];
+  q("#view").innerHTML = `<p class="note">${what},
     à refaire en répétition espacée : chaque position revient après 1, 3, 7, 16, 35 puis 90 jours tant que tu trouves le bon coup du premier essai, et dès le lendemain si tu te trompes.
-    Les positions où tu t'es trompé plusieurs fois passent en premier, puis les plus récentes. Un autre coup que celui de l'analyse est accepté s'il ne perd pas plus de ${ALT_MAX_LOSS} pts (vérifié par l'ordi).
-    Filtres du haut (cadence, depuis, classées) appliqués. Progression gardée dans ce navigateur.</p>
+    Les positions où tu t'es trompé plusieurs fois passent en premier, puis les plus récentes. Un autre coup que celui de l'analyse est accepté s'il ne perd pas plus de ${altMax()} pts (vérifié par l'ordi). Misclicks exclus.
+    Filtres du haut (cadence, depuis, classées) appliqués. Progression gardée dans ce navigateur, nouvelles positions comptées par série.</p>
     <div class="filters" style="margin-bottom:10px">
+      <label>Série <select id="tserie">${Object.entries(SERIES).map(([k, v]) => `<option value="${k}" ${k === T.opts.series ? "selected" : ""}>${v.label}</option>`).join("")}</select></label>
       <label>Couleur <select id="tcolor"><option value="">les deux</option><option value="white" ${T.opts.color === "white" ? "selected" : ""}>Blancs</option><option value="black" ${T.opts.color === "black" ? "selected" : ""}>Noirs</option></select></label>
       <label>Positions ratées au moins <select id="tseen">${[1, 2, 3].map((k) => `<option ${k === T.opts.minSeen ? "selected" : ""}>${k}</option>`).join("")}</select> fois</label>
       <label>Nouvelles par jour <input id="tnew" type="number" min="0" max="200" value="${T.state.newPerDay}" style="width:4em"></label>
@@ -278,6 +343,7 @@ function view(params) {
     <p id="tstats" class="small"></p>
     <div id="tmain"></div>`;
   q("#tcolor").onchange = (e) => set("couleur", e.target.value);
+  q("#tserie").onchange = (e) => set("serie", e.target.value === "ouverture" ? "" : e.target.value);
   q("#tseen").onchange = (e) => set("vu", e.target.value);
   q("#tnew").onchange = (e) => { T.state.newPerDay = Math.max(0, +e.target.value || 0); save(); view(params); };
   q("#texport").onclick = () => {

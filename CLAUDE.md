@@ -23,7 +23,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
     - Réponse adverse auto (masters ou tes adversaires via played.json) : la plus fréquente pas encore préparée (≥ 5 %), sinon la plus fréquente. Réglages en localStorage (`chess-builder-auto-v1`).
     - « Fin de la théorie » : ligne principale des maîtres jusqu'à moins de N parties ou jusqu'au coup M (les lignes principales restent profondes).
     - Commentaire de position : description automatique (éval, maîtres, matériel, rois, pions, colonnes, développement) et note perso `c` sur le nœud du répertoire, exportée en PGN.
-  - `trainer.js` (module ES) : onglet Entraînement. Les erreurs d'ouverture (`opening_errors`) deviennent des cartes de répétition espacée (boîtes de Leitner : 1, 3, 7, 16, 35, 90 jours), avec une carte par position. Un autre coup est accepté s'il perd ≤ 5 pts, vérifié via `evalFen` (exporté par builder.js). Progression en localStorage (`chess-trainer-v1`).
+  - `trainer.js` (module ES) : onglet Entraînement, trois séries (`?serie=`) : erreurs d'ouverture, gaffes en position dure (`dures`), gaffes en position simple (`simples`, autre coup accepté s'il perd ≤ 10 pts). Les gaffes utilisent `fen` et `prev` des entrées `blunders` (position avant la gaffe). Les erreurs d'ouverture (`opening_errors`) deviennent des cartes de répétition espacée (boîtes de Leitner : 1, 3, 7, 16, 35, 90 jours), avec une carte par position. Un autre coup est accepté s'il perd ≤ 5 pts, vérifié via `evalFen` (exporté par builder.js). Progression en localStorage (`chess-trainer-v1`).
   - `bilan.js` (module ES) : onglet Bilan. Analyse écrite des ouvertures par couleur : bonnes et mauvaises familles, avec la sous-ligne en cause. Types de positions au coup 15 avec le Δ milieu de jeu corrigé de l'éval de départ. Si un répertoire existe : lignes qui marchent ou non, écarts, réponses non préparées, fins de préparation. Réutilise `treeStats` d'app.js.
   - `vendor/` : chess.js, Stockfish 19 lite single-thread et les pièces cburnett. Garder les fichiers de licence.
 
@@ -34,7 +34,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 
 ## Déploiement
 - `.github/workflows/update.yml` tourne la nuit et à la demande (`gh workflow run update.yml`).
-- Il analyse environ 4 h 30 par lancement, à environ 8 s par partie. Tout l'historique prend environ 33 h, réparties sur plusieurs nuits.
+- Il analyse environ 4 h 30 par lancement, avec `--jobs 2` (2 moteurs de 2 fils, 4 cœurs), à environ 8 s par partie et par moteur. Tout l'historique prend environ 33 h, réparties sur plusieurs nuits.
 - Il commite seulement `data/`, puis publie `site/` sur Pages. Il traite tous les joueurs ; les nouvelles parties des autres joueurs (période bornée) passent avant l'historique du joueur principal.
 
 ## Pièges
@@ -50,7 +50,6 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 1. Entraînement sur le répertoire, par répétition espacée.
 2. Écarts au répertoire dans les vraies parties.
 3. Coups populaires au niveau du joueur (explorateur lichess filtré par Elo, interrogé côté pipeline avec le token).
-4. Exercices tirés des gaffes réfléchies.
 5. Courbes de progression, conversion des positions gagnantes, gestion du temps.
 6. Choix de la pièce à la promotion (aujourd'hui toujours dame).
 7. Sauvegarde du répertoire dans le dépôt.

@@ -34,9 +34,10 @@ jobs:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y stockfish
       - run: pip install -r requirements.txt
+      # --jobs 2 : deux moteurs de 2 fils chacun, sur les 4 cœurs de la machine GitHub.
       # 270 min max d'analyse + 40 min d'explorateur lichess : le premier import d'un gros
       # historique (~14 500 parties) se fait en plusieurs jours, chaque nuit reprend où la précédente s'est arrêtée.
-      - run: python run.py --stockfish /usr/games/stockfish --max-minutes ${{ inputs.max_minutes || '270' }} --masters-minutes 40
+      - run: python run.py --stockfish /usr/games/stockfish --max-minutes ${{ inputs.max_minutes || '270' }} --masters-minutes 40 --jobs 2
         env:
           LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
       # Seuls les caches (parties brutes, analyses, théorie des maîtres) sont versionnés ;
