@@ -9,11 +9,12 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 - `pipeline/analyze.py` : Stockfish. Une analyse par partie dans `data/analysis/<id>.json`, partagée entre joueurs, avec les clés `cp`, `best`, `near` (coups voisins pour le misclick) et `diff` (MultiPV 2 profondeur 12 avant chacun des coups du joueur suivi : `[cp1, cp2, uci1]`).
 - `pipeline/report.py` : rapport de partie (erreurs, phases, misclick, sortie de théorie). Difficulté : position dure = un seul coup tient (écart ≥ `HARD_GAP`) et ce n'est ni une reprise ni une parade d'échec. `time.think` = coups par difficulté × temps relatif (rapporté à la médiane de la partie) : `[coups, erreurs, gaffes]`. Les gaffes portent `hard`, `gap` et `think`.
 - `pipeline/story.py` : résumé façon chess.com (genre de partie, étiquettes, récit par phase, moment décisif), lu sur la courbe de % de gain. Clé `story` des résumés et du détail.
+- `pipeline/clock.py` : pendules de toutes les parties (avance au temps aux coups 10/20/30/40 et à la fin, % de gain aux coups 20 et 30 si analysée) dans `site/data/clock.json`. Sert à « Le joueur qui a le plus de temps gagne-t-il ? » (onglet Temps).
 - `pipeline/masters.py` : explorateur lichess masters, cache dans `data/masters.json`. La sortie de théorie est le premier coup présent dans moins de 5 parties de maîtres.
 - `pipeline/played.py` : premiers coups (15) de toutes les parties, analysées ou non, dans `site/data/played.json`. Sert à l'explorateur « Tes parties » et à « Ce que tu joues vraiment » (répertoire détecté).
 - `pipeline/openings.py` et `pipeline/openings/` : lignes nommées, utilisées en repli.
 - `site/` : HTML/JS sans build ni framework.
-  - `app.js` : routes `#/…`, vues Parties, Partie (`?ply=` pour ouvrir un coup), Répertoire (statistiques), Arbre (ouvertures coup par coup : % de gain au coup 15 vs moyenne de la couleur, score vs attendu Elo, points faibles et forts) et Temps (en tête : « Trop réfléchir fait-il gaffer ? », dure vs simple). Fournit les globales `S`, `esc`, `fmt`, `signed`, `filtered`, et pour le multi-joueur `PLAYER` (slug de `?joueur=`), `DATA` (préfixe des données) et `KEY_SUFFIX` (ajouté aux clés localStorage).
+  - `app.js` : routes `#/…`, vues Parties, Partie (`?ply=` pour ouvrir un coup), Répertoire (statistiques), Arbre (ouvertures coup par coup : % de gain au coup 15 vs moyenne de la couleur, score vs attendu Elo, points faibles et forts) et Temps (en tête : « Trop réfléchir fait-il gaffer ? », dure vs simple, puis « Le joueur qui a le plus de temps gagne-t-il ? » avec une régression logistique éval + temps + Elo). Fournit les globales `S`, `esc`, `fmt`, `signed`, `filtered`, et pour le multi-joueur `PLAYER` (slug de `?joueur=`), `DATA` (préfixe des données) et `KEY_SUFFIX` (ajouté aux clés localStorage).
   - `builder.js` (module ES) : onglet Construire.
     - Échiquier interactif.
     - Explorateur masters.
@@ -38,7 +39,7 @@ Outil perso, en français : un pipeline Python analyse les parties avec Stockfis
 - Il commite seulement `data/`, puis publie `site/` sur Pages. Il traite tous les joueurs ; les nouvelles parties des autres joueurs (période bornée) passent avant l'historique du joueur principal.
 
 ## Pièges
-- Ne jamais versionner `site/data/games.json`, `site/data/games/` (environ 350 Mo), `site/data/played.json`, `site/data/joueurs/` ni `site/data/joueurs.json` : ils sont gitignorés. `labels.json` et `repertoire.json` restent versionnés.
+- Ne jamais versionner `site/data/games.json`, `site/data/games/` (environ 350 Mo), `site/data/played.json`, `site/data/clock.json`, `site/data/joueurs/` ni `site/data/joueurs.json` : ils sont gitignorés. `labels.json` et `repertoire.json` restent versionnés.
 - Le workflow pousse des commits « Mise à jour des parties ». Lancer `git pull --rebase` avant de pousser.
 - Ne jamais mettre `LICHESS_TOKEN` côté site, car le site est public. Le token sert seulement au pipeline, via le secret GitHub. Le secret n'est pas encore configuré.
 - L'explorateur lichess des joueurs exige une authentification (401). L'explorateur masters et le cloud eval marchent sans token, avec CORS ouvert.

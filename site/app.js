@@ -611,10 +611,168 @@ function mythSection(list) {
     </div></div>`;
 }
 
+// ------------------------------------------- le temps fait-il gagner ? (data/clock.json)
+// Ligne : [end_time, time_class, rated, time_control, score, fin au temps, écart Elo, [avance], [% de gain]]
+// avance = ma pendule − pendule adverse, en % du temps initial, après les coups 10/20/30/40 puis à la fin.
+const LEAD_MOVES = [10, 20, 30, 40];
+const LEAD_MIN = 2; // en dessous, les pendules sont considérées égales
+
+function clockRows() {
+  const tc = $("#f-tc").value, since = $("#f-since").value, rated = $("#f-rated").checked;
+  const sinceT = since ? new Date(since + "-01").getTime() / 1000 : 0;
+  return (S.clock || []).filter((r) => (!tc || r[1] === tc) && r[0] >= sinceT && (!rated || r[2]));
+}
+
+// Vue du camp qui a le plus de temps : { lead, score } ou null si pendules égales ou partie finie.
+function leaderView(r, i) {
+  const d = r[7][i];
+  if (d === null || d === undefined || Math.abs(d) < LEAD_MIN) return null;
+  return d > 0 ? { lead: d, score: r[4], wp: r[8] } : { lead: -d, score: 1 - r[4], wp: r[8].map((w) => (w === null ? null : 100 - w)) };
+}
+
+// Régression logistique (IRLS) : résultat ~ éval (log-odds Stockfish) + avance au temps + écart Elo.
+function logistic(X, y) {
+  const k = X[0].length;
+  let w = new Array(k).fill(0);
+  for (let it = 0; it < 25; it++) {
+    const H = Array.from({ length: k }, () => new Array(k).fill(0)), g = new Array(k).fill(0);
+    for (let n = 0; n < X.length; n++) {
+      const x = X[n], p = 1 / (1 + Math.exp(-x.reduce((s, v, j) => s + v * w[j], 0)));
+      for (let a = 0; a < k; a++) { g[a] += (y[n] - p) * x[a]; for (let b = 0; b < k; b++) H[a][b] += p * (1 - p) * x[a] * x[b]; }
+    }
+    // résout H·δ = g (pivot de Gauss)
+    const M = H.map((row, a) => [...row, g[a]]);
+    for (let c = 0; c < k; c++) {
+      let piv = c; for (let r = c + 1; r < k; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+      [M[c], M[piv]] = [M[piv], M[c]];
+      if (Math.abs(M[c][c]) < 1e-12) return null;
+      for (let r = 0; r < k; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let j = c; j <= k; j++) M[r][j] -= f * M[c][j]; }
+    }
+    const d = M.map((row, a) => row[k] / row[a]);
+    w = w.map((v, j) => v + d[j]);
+    if (d.every((v) => Math.abs(v) < 1e-7)) break;
+  }
+  return w;
+}
+
+function clockSection() {
+  const rows = clockRows();
+  const title = `<h2>Le joueur qui a le plus de temps gagne-t-il ?</h2>`;
+  if (!S.clock) return title + `<p class="muted">Données de pendule absentes (relance <code>run.py</code>).</p>`;
+  if (rows.length < 50) return title + `<p class="muted">Trop peu de parties avec ces filtres.</p>`;
+  const cnt = (n, min = 30) => (n < min ? ` class="muted"` : "");
+  const p = (k, n, d = 0) => (n ? `${fmt(pct(k, n), d)} %` : "–");
+
+  // 1. à chaque moment de la partie
+  const moments = [...LEAD_MOVES.map((m) => `coup ${m}`), "fin de partie"].map((label, i) => {
+    let n = 0, w = 0, nT = 0, wT = 0, draws = 0, all = 0;
+    for (const r of rows) {
+      const v = leaderView(r, i);
+      if (!v) continue;
+      all++;
+      if (v.score === 0.5) { draws++; continue; }
+      n++; w += v.score;
+      if (!r[5]) { nT++; wT += v.score; }
+    }
+    return `<tr><td>${label}</td><td>${n}</td><td${cnt(n)}><b>${p(w, n)}</b></td><td${cnt(nT)}>${p(wT, nT)} <span class="muted">(${nT})</span></td><td>${p(draws, all)}</td></tr>`;
+  }).join("");
+
+  // 2. selon l'ampleur de l'avance
+  const LB = [[2, 10], [10, 20], [20, 35], [35, Infinity]];
+  const lbl = ([lo, hi]) => (hi === Infinity ? `≥ ${lo} %` : `${lo}–${hi} %`);
+  const size = LB.map((b) => {
+    const cells = [1, 2].map((i) => {
+      let n = 0, s = 0;
+      for (const r of rows) { const v = leaderView(r, i); if (v && v.lead >= b[0] && v.lead < b[1]) { n++; s += v.score; } }
+      return `<td${cnt(n)}>${p(s, n)} <span class="muted">(${n})</span></td>`;
+    }).join("");
+    return `<tr><td>${lbl(b)}</td>${cells}</tr>`;
+  }).join("");
+
+  // 3. temps contre échiquier, au coup 30 (parties analysées)
+  const EB = [[0, 20, "perdant (< 20 %)"], [20, 40, "difficile (20–40 %)"], [40, 60, "équilibré (40–60 %)"], [60, 80, "favorable (60–80 %)"], [80, 101, "gagnant (> 80 %)"]];
+  const TB = [[0, 5], [5, 15], [15, 30], [30, Infinity]];
+  const cross = (mi) => EB.map(([elo, ehi, name]) => `<tr><td>${name}</td>` + TB.map(([tlo, thi]) => {
+    let n = 0, s = 0;
+    for (const r of rows) {
+      const d = r[7][mi], wpMe = r[8][mi - 1];
+      if (d === null || wpMe === null) continue;
+      const lead = Math.abs(d), wp = d >= 0 ? wpMe : 100 - wpMe, sc = d >= 0 ? r[4] : 1 - r[4];
+      if (lead >= tlo && lead < thi && wp >= elo && wp < ehi) { n++; s += sc; }
+    }
+    return `<td${cnt(n)}>${p(s, n)} <span class="muted">(${n})</span></td>`;
+  }).join("") + "</tr>").join("");
+  const nEval = rows.filter((r) => r[8][0] !== null).length;
+
+  // 4. régression : combien de centipions vaut 10 % du temps initial ?
+  const reg = [1, 2].map((mi) => {
+    const X = [], y = [];
+    for (const r of rows) {
+      const d = r[7][mi], wp = r[8][mi - 1];
+      if (d === null || wp === null || r[4] === 0.5) continue;
+      const q = Math.min(99, Math.max(1, wp)) / 100;
+      X.push([1, Math.log(q / (1 - q)), d / 10, r[6] / 100]); y.push(r[4]);
+    }
+    if (X.length < 200) return null;
+    const w = logistic(X, y);
+    return w && w[1] > 0 ? { move: LEAD_MOVES[mi], n: X.length, cp: w[2] / w[1] / 0.00368208, odds: Math.exp(w[2]) } : null;
+  }).filter(Boolean);
+
+  // 5. par cadence, coup 20
+  const byTc = new Map();
+  for (const r of rows) {
+    const v = leaderView(r, 1);
+    if (!v || v.score === 0.5) continue;
+    const b = byTc.get(r[3]) || [0, 0, 0, 0]; byTc.set(r[3], b);
+    b[0]++; b[1] += v.score; if (!r[5]) { b[2]++; b[3] += v.score; }
+  }
+  const tcLabel = (tc) => { const [b, i] = tc.split("+"); return `${+b / 60 >= 1 ? +b / 60 : (+b / 60).toFixed(1)}+${i || 0}`; };
+  const tcRows = [...byTc].sort((a, b) => b[1][0] - a[1][0]).filter(([, b]) => b[0] >= 30).slice(0, 8)
+    .map(([tc, b]) => `<tr><td>${esc(tcLabel(tc))}</td><td>${b[0]}</td><td>${p(b[1], b[0])}</td><td${cnt(b[2])}>${p(b[3], b[2])}</td></tr>`).join("");
+
+  // 6. toi : en avance ou en retard au coup 20
+  const me = [[1, "tu as plus de temps"], [-1, "l'adversaire a plus de temps"]].map(([sg, label]) => {
+    let n = 0, s = 0;
+    for (const r of rows) { const d = r[7][1]; if (d === null || d * sg < LEAD_MIN || r[4] === 0.5) continue; n++; s += r[4]; }
+    return `<tr><td>${label}</td><td>${n}</td><td${cnt(n)}>${p(s, n)}</td></tr>`;
+  }).join("");
+
+  const tbHead = TB.map(([lo, hi]) => `<th>${hi === Infinity ? `≥ ${lo} %` : `${lo}–${hi} %`}</th>`).join("");
+  return title + `
+    <p class="note">Toutes les parties avec pendule, analysées ou non (${rows.length} avec ces filtres). L'avance au temps est l'écart entre les deux pendules,
+      en % du temps initial ; sous ${LEAD_MIN} %, les pendules sont considérées égales et la partie n'est pas comptée. Les parties qui finissent par une perte au temps
+      sont gagnées par définition par le camp en avance, d'où une colonne sans elles. Attention, ce n'est pas forcément une cause :
+      on joue aussi plus vite quand la position est facile, d'où le croisement avec l'éval Stockfish.</p>
+    ${reg.length ? `<div class="card">${reg.map((x) => `<p>Au coup <b>${x.move}</b>, à éval Stockfish et écart Elo égaux, <b>10 % du temps initial d'avance valent environ ${fmt(x.cp)} centipions</b>
+      <span class="muted">(chances de gain ×${fmt(x.odds, 2)}, régression logistique sur ${x.n} parties décisives analysées)</span>.</p>`).join("")}</div>` : ""}
+    <div class="grid2"><div>
+      <table><tr><th class="left">Moment</th><th>Parties décisives</th><th>Le camp en avance gagne</th><th>Hors pertes au temps</th><th>Nulles</th></tr>${moments}</table>
+      <p class="muted small">Coup N : la partie continue après le N-ième coup des deux camps. Fin : dernière pendule de chaque camp.</p>
+      <h3>Selon l'ampleur de l'avance</h3>
+      <table><tr><th class="left">Avance</th><th>Score au coup 20</th><th>Score au coup 30</th></tr>${size}</table>
+      <p class="muted small">Score du camp en avance (nulle = ½), nombre de parties entre parenthèses.</p>
+    </div><div>
+      <h3 style="margin-top:0">Toi, au coup 20</h3>
+      <table><tr><th class="left">Pendules</th><th>Parties décisives</th><th>Tu gagnes</th></tr>${me}</table>
+      <h3>Par cadence, au coup 20</h3>
+      <table><tr><th class="left">Cadence</th><th>Parties</th><th>Le camp en avance gagne</th><th>Hors pertes au temps</th></tr>${tcRows}</table>
+    </div></div>
+    <h3>Le temps contre l'échiquier</h3>
+    <p class="note">Score du camp qui a le plus de temps, selon sa position (% de gain Stockfish) et son avance, sur les ${nEval} parties analysées qui durent au moins 20 coups.
+      À position égale, lire la ligne de gauche à droite montre ce que vaut le temps seul.</p>
+    <div class="grid2">${[[1, 20], [2, 30]].map(([mi, m]) => `<div><table><tr><th class="left">Coup ${m} : position du camp en avance</th>${tbHead}</tr>${cross(mi)}</table></div>`).join("")}</div>
+    <p class="muted small">Grisé : moins de 30 parties.</p>`;
+}
+
 // ---------------------------------------------------------------- vue Temps
-function viewTime() {
+async function viewTime() {
+  if (S.clock === undefined) {
+    S.clock = null;
+    try { const res = await fetch(DATA + "clock.json", { cache: "no-cache" }); if (res.ok) S.clock = await res.json(); } catch (e) { /* absent */ }
+    if (parseHash().parts[0] !== "temps") return; // l'utilisateur a changé d'onglet entre-temps
+  }
   const games = filtered().filter((g) => g.time);
-  let html = mythSection(games) + `<h2>Pendule</h2><p class="note">Pendule en % du temps initial. Zeitnot = passer sous ${T().ZEITNOT_PCT} % du temps initial.
+  let html = mythSection(games) + clockSection() + `<h2>Pendule</h2><p class="note">Pendule en % du temps initial. Zeitnot = passer sous ${T().ZEITNOT_PCT} % du temps initial.
     Les deux derniers tableaux comptent tes erreurs (perte ≥ ${T().MISTAKE} pts) et gaffes (≥ ${T().BLUNDER} pts) pour 100 coups, selon le temps qui te restait et le temps passé sur le coup.</p>`;
   for (const [tc, list] of sortedGroups(groupBy(games, (g) => g.time_class))) {
     const lostTime = list.filter((g) => g.result === "L" && g.reason === "timeout");

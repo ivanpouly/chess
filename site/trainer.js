@@ -148,7 +148,7 @@ function drawBoard(highlight) {
   let html = "";
   for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
     const file = flip ? 7 - f : f, rank = flip ? r + 1 : 8 - r;
-    const sq = "abcdefgh"[file] + rank, p = c.get(sq), light = (file + rank) % 2 === 1;
+    const sq = "abcdefgh"[file] + rank, p = c.get(sq), light = (file + rank) % 2 === 0; // a1 (0 + 1) est une case sombre
     const hl = highlight && (sq === highlight.from || sq === highlight.to);
     const cls = ["sq", light ? "light" : "dark", hl ? "sel" : last && (sq === last.from || sq === last.to) ? "last" : "",
       sq === T.sel ? "sel" : "", targets.includes(sq) ? (p ? "target cap" : "target") : ""].join(" ");

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import config
-from pipeline import analyze, fetch, played, report
+from pipeline import analyze, clock, fetch, played, report
 from pipeline.masters import Masters
 from pipeline.openings import Book
 
@@ -178,6 +178,9 @@ def write_site(player, games, analyses, masters, book):
     (out / "games.json").write_text(json.dumps({"meta": meta, "games": summaries}))
     # premiers coups de toutes les parties, même non analysées (onglet Construire)
     (out / "played.json").write_text(json.dumps(played.build(games, player["name"]), separators=(",", ":")))
+    # pendules de toutes les parties (onglet Temps : le temps fait-il gagner ?)
+    (out / "clock.json").write_text(json.dumps(clock.build(games, analyses, player["name"], fetch.game_id),
+                                               separators=(",", ":")))
     print(f"OK {player['name']} : {len(summaries)} parties analysées dans le site, {len(games)} pour les ouvertures jouées.")
     return len(summaries)
 
