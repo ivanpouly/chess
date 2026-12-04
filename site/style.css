@@ -136,3 +136,10 @@ table.expl td, table.expl th { padding: 3px 6px; } .warn { color: #b35c00; }
 ul.bilan { padding-left: 18px; margin: 6px 0 12px; }
 ul.bilan li { margin: 6px 0; line-height: 1.5; }
 details summary { cursor: pointer; color: var(--muted); margin: 10px 0; }
+
+.quiz { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #fff8e1; border: 1px solid #f0d58a; font-size: 13px; }
+.quiz p { margin: 0 0 6px; }
+#bholes tr.online td { background: #fff3c4; }
+.review ul { margin: 6px 0 0; padding-left: 0; list-style: none; }
+.review li { margin: 0 0 8px; font-size: 13px; line-height: 1.45; }
+.rtag { display: inline-block; min-width: 120px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }

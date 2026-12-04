@@ -245,7 +245,8 @@ function loadRep(base) {
   const rep = local || base;
   if (rep && rep.white && rep.black) B.rep = rep;
 }
-const saveRep = () => { try { localStorage.setItem(REP_KEY, JSON.stringify(B.rep)); } catch (e) { /* ignore */ } };
+let repVersion = 0;  // change à chaque modification du répertoire (recalcul des trous)
+const saveRep = () => { repVersion++; try { localStorage.setItem(REP_KEY, JSON.stringify(B.rep)); } catch (e) { /* ignore */ } };
 
 function nodeAt(path) {
   let n = B.rep[B.color];
@@ -330,6 +331,214 @@ function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
   a.download = name; a.click();
+}
+
+// ------------------------------------------------------------------ trous du répertoire
+// On suit chacune de tes parties (positions, donc transpositions comprises) tant qu'elle reste dans
+// ton répertoire. Elle en sort soit par un trou (c'est à toi et ton répertoire ne prévoit rien ici),
+// soit par un écart (tu as joué autre chose que ce que prévoit ton répertoire). Les trous les plus
+// fréquents deviennent des questions : « que joues-tu ici ? ».
+B.holes = { since: null, min: 3, key: "", list: [], stats: null };
+B.quiz = null;          // { hole, path, answer, feedback, added }
+B.quizSkip = new Set(); // trous passés pendant cette visite
+
+// Positions du répertoire de cette couleur : fen → coups prévus (union si transposition).
+function repPositions(color) {
+  const map = new Map();
+  const walk = (node, c) => {
+    const key = fenKey(c.fen());
+    const set = map.get(key) || new Set();
+    map.set(key, set);
+    for (const [san, child] of Object.entries(node.m)) {
+      let m;
+      try { m = c.move(san); } catch (e) { continue; }
+      set.add(m.san);
+      walk(child, c);
+      c.undo();
+    }
+  };
+  walk(B.rep[color], new Chess());
+  return map;
+}
+
+const KIND = { "imprévue": "réponse adverse non préparée", fin: "fin de ta préparation", vide: "répertoire vide" };
+
+function findHoles() {
+  const color = B.color, meWhite = color === "white";
+  const key = [color, B.holes.since, B.holes.min, repVersion, q("#f-tc").value, q("#f-rated").checked, B.played ? B.played.length : 0].join("|");
+  if (B.holes.key === key) return B.holes;
+  const rep = repPositions(color), repEmpty = !Object.keys(B.rep[color].m).length;
+  const holes = new Map(), st = { n: 0, hole: 0, dev: 0, full: 0, depth: [] };
+  for (const g of myGames(B.holes.since)) {
+    if (g.color !== color || !g.moves || !g.moves.length) continue;
+    st.n++;
+    const c = new Chess();
+    let prevKind = null, end = "full", depth = g.moves.length;
+    for (let i = 0; i < g.moves.length; i++) {
+      const fen = fenKey(c.fen()), set = rep.get(fen), san = g.moves[i];
+      if ((i % 2 === 0) === meWhite) {
+        if (!set || !set.size) {
+          end = "hole"; depth = i;
+          const h = holes.get(fen) || { key: fen, fen: c.fen(), ply: i, n: 0, score: 0, paths: new Map(), moves: new Map(), kinds: {} };
+          holes.set(fen, h);
+          h.n++; h.score += g.score;
+          const p = g.moves.slice(0, i).join(" ");
+          h.paths.set(p, (h.paths.get(p) || 0) + 1);
+          const mv = h.moves.get(san) || { n: 0, score: 0 };
+          mv.n++; mv.score += g.score; h.moves.set(san, mv);
+          const kind = repEmpty ? "vide" : prevKind || "fin";
+          h.kinds[kind] = (h.kinds[kind] || 0) + 1;
+          break;
+        }
+        if (!set.has(san)) { end = "dev"; depth = i; break; }
+      } else {
+        prevKind = !set || !set.size ? "fin" : set.has(san) ? null : "imprévue";
+      }
+      try { c.move(san); } catch (e) { end = "dev"; depth = i; break; }
+    }
+    st[end]++;
+    st.depth.push(depth);
+  }
+  const list = [...holes.values()].filter((h) => h.n >= B.holes.min).sort((a, b) => b.n - a.n);
+  for (const h of list) {
+    h.path = [...h.paths.entries()].sort((a, b) => b[1] - a[1])[0][0].split(" ").filter(Boolean);
+    h.kind = Object.entries(h.kinds).sort((a, b) => b[1] - a[1])[0][0];
+    h.mine = [...h.moves.entries()].sort((a, b) => b[1].n - a[1].n);
+  }
+  st.depth.sort((a, b) => a - b);
+  Object.assign(B.holes, { key, list, stats: st });
+  return B.holes;
+}
+
+const lineText = (path, max = 8) => {
+  const parts = path.map((s, i) => moveNo(i, s, i === 0));
+  if (parts.length <= max) return parts.join(" ");
+  const k = path.length - max;
+  return "… " + path.slice(k).map((s, i) => moveNo(k + i, s, i === 0)).join(" ");
+};
+
+function drawHoles() {
+  const el = q("#bholes");
+  if (!el) return;
+  const { list, stats: st } = findHoles();
+  const cn = B.color === "white" ? "Blancs" : "Noirs";
+  if (!st.n) { el.innerHTML = `<p class="muted">Aucune de tes parties avec les ${cn} sur cette période.</p>`; return; }
+  const med = st.depth[Math.floor(st.depth.length / 2)];
+  const q90 = st.depth[Math.floor(0.9 * (st.depth.length - 1))];
+  const moveOf = (ply) => Math.floor(ply / 2) + 1;
+  const p = (k) => fmt(100 * k / st.n);
+  const summary = Object.keys(B.rep[B.color].m).length
+    ? `Sur tes <b>${st.n}</b> parties avec les ${cn}, tu sors de ton répertoire en médiane au <b>coup ${moveOf(med)}</b>
+       (9 parties sur 10 avant le coup ${moveOf(q90)}). Sortie par un trou : <b>${p(st.hole)} %</b> ·
+       par un écart (tu joues autre chose que ton répertoire) : <b>${p(st.dev)} %</b> · couvert sur 15 coups : ${p(st.full)} %.`
+    : `Ton répertoire ${cn} est vide : chaque partie commence par un trou.`;
+  const row = (h, i) => {
+    const top = h.mine[0], cur = B.quiz && B.quiz.hole.key === h.key;
+    return `<tr class="click ${cur ? "online" : ""}" data-hole="${i}"><td class="left">${esc(lineText(h.path)) || "position initiale"}</td><td>${h.n}</td>
+      <td>${fmt(100 * h.score / h.n)} %</td><td class="left small">${KIND[h.kind]}</td>
+      <td class="left">${top ? `${esc(top[0])} <span class="muted">${fmt(100 * top[1].n / h.n)} %</span>` : ""}</td></tr>`;
+  };
+  el.innerHTML = `<p class="small">${summary}</p>` + (list.length
+    ? `<div class="actions" style="margin:8px 0"><button id="bquiz-start" class="primary">Questionne-moi</button>
+        <span class="muted small">${list.length} trou${list.length > 1 ? "s" : ""} vu${list.length > 1 ? "s" : ""} dans au moins ${B.holes.min} parties</span></div>
+       <table class="expl"><tr><th class="left">Position (c'est à toi)</th><th>Parties</th><th>Ton score</th><th class="left">Type</th><th class="left">Tu y joues</th></tr>
+       ${list.slice(0, 12).map(row).join("")}</table>`
+    : `<p class="pos">Aucun trou vu dans au moins ${B.holes.min} parties : ton répertoire couvre tout ce que tu rencontres souvent.</p>`);
+  const b = q("#bquiz-start");
+  if (b) b.onclick = () => nextHole();
+}
+
+// ------------------------------------------------------------------ quiz
+function startQuiz(h) {
+  B.autoGen++;  // annule une réponse adverse automatique en attente
+  B.quiz = { hole: h, path: h.path, answer: null, feedback: null, added: false };
+  B.line = h.path.slice(); B.cur = B.line.length; B.check = null; B.autoMsg = "";
+  refresh();
+  q("#bboard").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function nextHole() {
+  const { list } = findHoles();
+  const cur = B.quiz && B.quiz.hole.key;
+  if (cur && !B.quiz.added) B.quizSkip.add(cur);
+  const h = list.find((x) => !B.quizSkip.has(x.key) && x.key !== cur);
+  if (!h) { B.quiz = null; B.autoMsg = `<b>Plus de trou à te poser</b> dans tes positions fréquentes. Baisse le minimum de parties ou élargis la période pour aller plus loin.`; refresh(); return; }
+  startQuiz(h);
+}
+
+// Le quiz est-il sur la position du trou (avant ou juste après ta réponse) ?
+function quizState() {
+  const z = B.quiz;
+  if (!z) return null;
+  const n = z.path.length, onPath = B.line.slice(0, n).join(" ") === z.path.join(" ");
+  if (!onPath || B.cur < n) return "pause";
+  if (B.cur === n) return "ask";
+  return B.line[n] === z.answer ? "answered" : "pause";
+}
+
+async function gradeQuiz() {
+  const z = B.quiz, meWhite = B.color === "white", t = th();
+  const c = new Chess();
+  for (const s of z.path) c.move(s);
+  const fenB = c.fen();
+  c.move(z.answer);
+  const fenA = c.fen();
+  z.feedback = `<span class="muted">L'ordi regarde ton coup…</span>`; drawQuiz();
+  const [eb, ea, d] = await Promise.all([evalFen(fenB), evalFen(fenA), masters(fenB)]);
+  if (B.quiz !== z) return;
+  const parts = [];
+  if (eb && ea) {
+    const loss = Math.max(0, wpOf(eb.cp, meWhite) - wpOf(ea.cp, meWhite));
+    const best = uciToSan(fenB, eb.best);
+    const v = loss < (t.INACCURACY ?? 10) ? "acceptable" : loss < (t.MISTAKE ?? 20) ? "jouable mais imprécise" : "à éviter";
+    parts.push(`${verdictBadge(v)} <b>${esc(z.answer)}</b> : ${loss >= 1 ? `−${fmt(loss, 1)} pts de % de gain` : "ne perd rien"}, position ${fmt(wpOf(ea.cp, meWhite))} % pour toi` +
+      (best && best !== z.answer ? ` · meilleur coup selon l'ordi : <b>${esc(best)}</b>` : best ? " · c'est le meilleur coup de l'ordi" : ""));
+  }
+  if (d) {
+    const total = d.white + d.draws + d.black;
+    const sc = (m) => 100 * ((meWhite ? m.white : m.black) + m.draws / 2) / (m.white + m.draws + m.black);
+    parts.push(total ? `Maîtres (${total.toLocaleString("fr-CH")} parties) : ` + d.moves.slice(0, 4).map((m) => {
+      const n = m.white + m.draws + m.black;
+      return `<b${m.san === z.answer ? ' class="pos"' : ""}>${esc(m.san)}</b> ${fmt(100 * n / total)} % <span class="muted">(score ${fmt(sc(m))} %)</span>`;
+    }).join(", ") : "Aucune partie de maîtres ici.");
+  }
+  const mine = z.hole.mine.slice(0, 4).map(([s, e]) => `<b${s === z.answer ? ' class="pos"' : ""}>${esc(s)}</b> ${e.n}× <span class="muted">(score ${fmt(100 * e.score / e.n)} %)</span>`);
+  if (mine.length) parts.push(`Dans tes parties ici, tu as joué : ${mine.join(", ")}.`);
+  z.feedback = parts.map((x) => `<p>${x}</p>`).join("");
+  drawQuiz();
+}
+
+function drawQuiz() {
+  const el = q("#bquiz");
+  if (!el) return;
+  const z = B.quiz, state = quizState();
+  if (!z) { el.innerHTML = ""; el.hidden = true; return; }
+  el.hidden = false;
+  const h = z.hole, k = findHoles().list.findIndex((x) => x.key === h.key);
+  const head = `<b>Trou${k >= 0 ? ` n° ${k + 1}` : ""}</b> — position vue dans <b>${h.n}</b> de tes parties (${KIND[h.kind]}, ton score ${fmt(100 * h.score / h.n)} %).`;
+  const stop = `<button data-quiz="stop">Arrêter</button>`;
+  if (state === "pause") el.innerHTML = `<p>${head}</p><div class="actions"><button data-quiz="back" class="primary">Revenir à la question</button> <button data-quiz="next">Trou suivant</button> ${stop}</div>`;
+  else if (state === "ask") el.innerHTML = `<p>${head} Ton répertoire ne dit pas quoi jouer. <b>Que joues-tu ?</b> Joue ton coup sur l'échiquier.</p>
+    <div class="actions"><button data-quiz="next">Passer</button> ${stop}</div>`;
+  else el.innerHTML = `<p>${head}</p>${z.feedback || ""}<div class="actions">
+    ${z.added ? `<span class="pos">Ajouté au répertoire ✓</span>` : `<button data-quiz="add" class="primary">Ajouter ${esc(z.answer)} au répertoire</button>`}
+    <button data-quiz="retry">Autre coup</button> <button data-quiz="next">Trou suivant</button> ${stop}</div>`;
+}
+
+async function onQuizClick(e) {
+  const b = e.target.closest("[data-quiz]");
+  if (!b) return;
+  const z = B.quiz, a = b.dataset.quiz;
+  if (!z) return;
+  if (a === "stop") { B.quiz = null; refresh(); }
+  else if (a === "next") nextHole();
+  else if (a === "back" || a === "retry") { B.line = z.path.slice(); B.cur = B.line.length; z.answer = null; z.feedback = null; z.added = false; refresh(); }
+  else if (a === "add") {
+    B.cur = z.path.length + 1;
+    const before = repVersion;
+    await addLine();
+    if (repVersion !== before && B.quiz === z) { z.added = true; drawQuiz(); drawHoles(); }
+  }
 }
 
 // ------------------------------------------------------------------ commentaire de position
@@ -561,7 +770,7 @@ function drawTree() {
 
 function refresh() {
   B.sel = null;
-  drawBoard(); drawLine(); drawTree(); drawPosInfo(); drawExplorer(); drawDetected(); drawAuto(); drawComment();
+  drawBoard(); drawLine(); drawTree(); drawPosInfo(); drawExplorer(); drawDetected(); drawAuto(); drawComment(); drawHoles(); drawQuiz();
   if (B.check && B.check.rows && B.check.key !== B.line.slice(0, B.cur).join(" ")) { B.check = null; }
   drawCheck();
   const p = new URLSearchParams({ couleur: B.color });
@@ -575,11 +784,13 @@ function play(san, fromAuto) {
   let m;
   try { m = c.move(san); } catch (e) { return false; }
   const mine = (B.cur % 2 === 0) === (B.color === "white");
+  const answering = !fromAuto && quizState() === "ask";
   if (B.line[B.cur] !== m.san) B.line = [...B.line.slice(0, B.cur), m.san];
   B.cur++;
   if (!fromAuto) B.autoMsg = "";
+  if (answering) { Object.assign(B.quiz, { answer: m.san, feedback: null, added: false }); refresh(); gradeQuiz(); return true; }
   refresh();
-  if (mine && B.auto.on && B.cur === B.line.length) setTimeout(autoReply, 250);
+  if (mine && B.auto.on && B.cur === B.line.length && !B.quiz) setTimeout(autoReply, 250);
   return true;
 }
 
@@ -710,6 +921,9 @@ async function view(params) {
     await loadPlayed();
     const d = new Date(); d.setMonth(d.getMonth() - 6);
     B.detect.since = d.toISOString().slice(0, 7);
+    const d12 = new Date(); d12.setMonth(d12.getMonth() - 12);
+    B.holes.since = d12.toISOString().slice(0, 7);
+    document.addEventListener("click", onQuizClick);
     document.addEventListener("keydown", onKey);
     document.addEventListener("click", onClick);
     B.loaded = true;
@@ -742,12 +956,23 @@ async function view(params) {
         <div class="navbtns"><button data-go="first">⏮</button><button data-go="prev">◀</button><button data-go="next">▶</button><button data-go="last">⏭</button></div>
         <div class="posinfo" id="bpos"></div>
         <div class="posinfo" id="bauto"></div>
+        <div class="quiz" id="bquiz" hidden></div>
       </div>
       <div class="card"><div id="bline" class="bline"></div>
         <div class="actions"><button id="badd" class="primary">Ajouter au répertoire</button> <button id="bcheckbtn">Vérifier avec l'ordi</button></div></div>
       <div class="card" id="bcomment"></div>
     </div>
     <div>
+      <div class="card"><h3 style="margin-top:0">Trous dans ton répertoire — <span id="bholecolor"></span></h3>
+        <div class="filters">
+          <label>Depuis <input id="hsince" type="month" value="${esc(B.holes.since || "")}"></label>
+          <label>Au moins <input id="hmin" type="number" min="1" max="100" value="${B.holes.min}" style="width:4em"> parties</label>
+        </div>
+        <p class="muted small">Positions de tes parties (cadence et « classées » : filtres du haut) où c'est à toi de jouer et où ton répertoire ne prévoit rien,
+          en suivant tes parties tant qu'elles restent dans ton répertoire (transpositions comprises). Les plus fréquentes d'abord.
+          « Questionne-moi » te les pose une à une sur l'échiquier ; clique une ligne pour une question précise.</p>
+        <div id="bholes"></div>
+      </div>
       <div class="card"><h3 style="margin-top:0">L'ordi juge la ligne</h3><div id="bcheck"></div></div>
       <div class="grid2">
         <div class="card" id="bmasters"></div>
@@ -779,9 +1004,13 @@ async function view(params) {
   const colorName = () => (B.color === "white" ? "Blancs" : "Noirs");
   q("#bcolor").onchange = (e) => {
     B.color = e.target.value; B.check = null; B.line = []; B.cur = 0; B.autoMsg = "";
-    q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName(); refresh(); autoIfOpponentToMove();
+    B.quiz = null; B.quizSkip.clear();
+    q("#btreecolor").textContent = q("#bdetcolor").textContent = q("#bholecolor").textContent = colorName(); refresh(); autoIfOpponentToMove();
   };
-  q("#btreecolor").textContent = q("#bdetcolor").textContent = colorName();
+  q("#btreecolor").textContent = q("#bdetcolor").textContent = q("#bholecolor").textContent = colorName();
+  q("#hsince").onchange = (e) => { B.holes.since = e.target.value || null; drawHoles(); drawQuiz(); };
+  q("#hmin").onchange = (e) => { B.holes.min = Math.max(1, +e.target.value || 3); drawHoles(); drawQuiz(); };
+  q("#bholes").onclick = (e) => { const r = e.target.closest("[data-hole]"); if (r) startQuiz(findHoles().list[+r.dataset.hole]); };
   q("#ddsince").onchange = (e) => { B.detect.since = e.target.value || null; drawDetected(); };
   q("#ddmin").onchange = (e) => { B.detect.min = Math.max(1, +e.target.value || 5); drawDetected(); };
   q("#ddshare").onchange = (e) => { B.detect.share = Math.min(100, Math.max(1, +e.target.value || 20)); drawDetected(); };
@@ -790,7 +1019,7 @@ async function view(params) {
     if (!confirm(`Remplacer tout ton répertoire ${colorName()} par ce que tu joues vraiment ? (pense à l'exporter avant)`)) return;
     B.rep[B.color] = stripStats(B.detected); saveRep(); refresh();
   };
-  q("#bnew").onclick = () => { B.line = []; B.cur = 0; B.check = null; B.autoMsg = ""; refresh(); autoIfOpponentToMove(); };
+  q("#bnew").onclick = () => { B.line = []; B.cur = 0; B.check = null; B.autoMsg = ""; B.quiz = null; refresh(); autoIfOpponentToMove(); };
   q("#badd").onclick = addLine;
   q("#bcheckbtn").onclick = checkLine;
   q("#bauto-on").onchange = (e) => { B.auto.on = e.target.checked; saveAuto(); autoIfOpponentToMove(); };

@@ -806,6 +806,88 @@ function bucketTable(list, kind, title, keys) {
       <td>${fmt(pct(tot[k][1], tot[k][0]), 1)}</td><td>${fmt(pct(tot[k][2], tot[k][0]), 1)}</td></tr>`).join("") + "</table>";
 }
 
+// ---------------------------------------------------------------- à revoir (vue Partie)
+// Les 3 ou 4 points à regarder en 2 minutes : moment décisif, ta plus grosse erreur et son contexte,
+// gaffes adverses non punies, avantage non converti, sortie d'ouverture, pendule.
+function reviewCard(g, t) {
+  const P = g.positions, items = [];
+  const at = (ply, txt) => `<a class="mv" data-ply="${ply}"><b>${esc(txt)}</b></a>`;
+  const mc = new Set(g.blunders.filter((b) => isMisclick(g, b)).map((b) => b.ply));
+  const L = t.LONG_THINK ?? 2, Z = t.ZEITNOT_PCT ?? 10;
+  const item = (tag, html) => items.push(`<li><span class="rtag">${tag}</span> ${html}</li>`);
+
+  // 1. moment décisif
+  const m = g.story?.moment;
+  if (m) item("Moment décisif", `${at(m.ply, m.move)} (${m.me ? "ton coup" : "coup adverse"}${m.loss >= t.INACCURACY ? `, −${fmt(m.loss)} pts` : ""}) :
+    après lui, ${g.result === "W" ? "tu" : "l'adversaire"} ne redescend${g.result === "W" ? "s" : ""} plus sous 60 %.${m.me && m.best ? ` Il fallait ${esc(m.best)}.` : ""}`);
+
+  // 2. ta plus grosse erreur, avec un indice sur sa cause
+  let worst = null;
+  P.forEach((p, i) => { if (p.me && !mc.has(i + 1) && p.loss >= t.MISTAKE && (!worst || p.loss > worst.p.loss)) worst = { p, ply: i + 1 }; });
+  if (worst) {
+    const p = worst.p, ctx = [];
+    if (p.spent !== null && p.spent !== undefined) ctx.push(`${fmt(p.spent, 1)} s${p.think ? ` (${fmt(p.think, 1)}× ton temps habituel)` : ""}`);
+    if (p.clock_pct_before !== null && p.clock_pct_before !== undefined) ctx.push(`pendule ${fmt(p.clock_pct_before)} %`);
+    if (p.hard === true) ctx.push("position dure");
+    if (p.hard === false) ctx.push("position simple");
+    const hint = p.clock_pct_before !== null && p.clock_pct_before < Z ? "En zeitnot : la vraie erreur est avant, dans la gestion du temps."
+      : p.hard === false && (p.think ?? 1) < 0.7 ? "Position simple jouée vite : précipitation, ou une menace adverse pas regardée ?"
+      : p.hard === false && (p.think ?? 0) >= L ? "Position simple mais longue réflexion : doute, ou mauvaise idée de plan ?"
+      : p.hard === true ? "Un seul coup tenait : c'est du calcul. Cherche ce que tu n'as pas vu dans la variante."
+      : "Calcul, menace pas vue, mauvais plan ou temps : laquelle ?";
+    item("Ta plus grosse erreur", `${at(worst.ply, p.label)} −${fmt(p.loss)} pts${p.best ? `, il fallait <b>${esc(p.best)}</b>` : ""}
+      <span class="muted">(${ctx.join(", ")})</span>. ${hint}`);
+  }
+
+  // 3. gaffes adverses non punies
+  for (const b of g.opp_blunders) {
+    const r = P[b.ply];  // ta réponse
+    if (!r || !r.me || r.loss < t.MISTAKE) continue;
+    item("Occasion manquée", `après sa gaffe ${at(b.ply, b.move)}, tu étais à ${fmt(P[b.ply - 1].wp)} % ; tu joues ${at(b.ply + 1, r.label)}
+      (−${fmt(r.loss)} pts)${r.best ? `, il fallait <b>${esc(r.best)}</b>` : ""}.`);
+  }
+
+  // 4. avantage non converti
+  if (g.result !== "W") {
+    let top = null;
+    P.forEach((p, i) => { if (!top || p.wp > top.wp) top = { wp: p.wp, ply: i + 1, label: p.label }; });
+    if (top && top.wp >= 80) item("Non converti", `tu as été à <b>${fmt(top.wp)} %</b> de gain après ${at(top.ply, top.label)}, et la partie finit en ${g.result === "D" ? "nulle" : "défaite"}${g.reason === "timeout" ? " au temps" : ""}.
+      Où as-tu lâché l'avantage ?`);
+  }
+
+  // 5. sortie de l'ouverture
+  const ex = g.book_exit;
+  if (ex) {
+    const firstErr = g.opening_errors[0];
+    const line = P.slice(0, ex.ply).map((p) => p.san).join(" ");
+    item("Ouverture", `${ex.me ? "tu sors" : "l'adversaire sort"} de la théorie avec ${at(ex.ply, ex.move)}${ex.me && ex.loss >= t.INACCURACY ? ` (−${fmt(ex.loss)} pts)` : ""}.
+      ${firstErr ? `Première imprécision : ${at(firstErr.ply, firstErr.move)} (−${fmt(firstErr.loss)} pts).` : "Pas d'imprécision dans l'ouverture."}
+      <a href="#/construire?couleur=${g.color}&ligne=${encodeURIComponent(line)}">Préparer cette position ➜</a>`);
+  }
+
+  // 6. pendule : la plus longue réflexion et l'entrée en zeitnot
+  let long = null, zt = null;
+  P.forEach((p, i) => {
+    if (!p.me || p.spent === null || p.spent === undefined) return;
+    if (!long || p.spent > long.p.spent) long = { p, ply: i + 1 };
+    if (!zt && p.clock_pct_before !== null && p.clock_pct_before < Z) zt = { p, ply: i + 1 };
+  });
+  if (long && (long.p.think ?? 0) >= L) {
+    const p = long.p;
+    item("Pendule", `ta plus longue réflexion : ${fmt(p.spent, 1)} s sur ${at(long.ply, p.label)} (${fmt(p.think, 1)}× ton temps habituel${p.hard === false ? ", <b>position simple</b>" : p.hard ? ", position dure" : ""}),
+      ${p.loss >= t.MISTAKE ? `<span class="neg">et le coup perd ${fmt(p.loss)} pts</span>` : p.loss >= t.INACCURACY ? `coup imprécis (−${fmt(p.loss)})` : "coup correct"}.
+      ${p.hard === false ? "Ce temps-là aurait-il pu être gardé pour plus tard ?" : ""}`);
+  }
+  if (zt) {
+    const after = P.slice(zt.ply - 1).filter((p) => p.me && p.loss >= t.MISTAKE).length;
+    item("Zeitnot", `sous ${Z} % de ton temps dès ${at(zt.ply, zt.p.label)}${after ? `, puis ${after} erreur${after > 1 ? "s" : ""} (≥ ${t.MISTAKE} pts)` : ""}${g.result === "L" && g.reason === "timeout" ? ", et perdu au temps" : ""}.`);
+  }
+
+  return `<div class="card review"><h3 style="margin-top:0">À revoir en 2 minutes</h3>
+    <p class="muted small">D'abord sans l'ordi : repasse la partie et cherche toi-même où elle a basculé. Puis vérifie avec ces points.</p>
+    ${items.length ? `<ul>${items.join("")}</ul>` : `<p class="pos">Partie propre : ni erreur notable, ni occasion manquée.</p>`}</div>`;
+}
+
 // ---------------------------------------------------------------- vue Partie
 async function viewGame(id, params) {
   const res = await fetch(`${DATA}games/${id}.json`);
@@ -851,6 +933,7 @@ async function viewGame(id, params) {
       <p class="muted small">Erreurs (≥ ${t.MISTAKE} pts) : toi ${st.mistakes[0]}, adversaire ${st.mistakes[1]} · renversements d'avantage : ${st.swings}</p>
     </div>` : "";
 
+  const reviewHtml = reviewCard(g, t);
   const ph = (name, p) => `<td>${name}</td><td>${p ? chip(p.delta) : "–"}</td><td>${p ? `${fmt(p.wp_start)} → ${fmt(p.wp_end)} %` : ""}</td><td>${p ? fmt(p.accuracy) : ""}</td>`;
   const tm = g.time;
 
@@ -874,6 +957,7 @@ async function viewGame(id, params) {
         <table style="margin-top:8px"><tr><th class="left">Phase</th><th>Δ % de gain</th><th>Début → fin</th><th>Ta précision</th></tr>
           <tr>${ph("Ouverture", g.phases.opening)}</tr><tr>${ph("Milieu de jeu", g.phases.middlegame)}</tr><tr>${ph("Finale", g.phases.endgame)}</tr></table>
       </div>
+      ${reviewHtml}
       ${storyHtml}
       <div class="card chart"><div id="evalchart"></div>
         <div class="legend">Ton % de gain. Rouge = tes gaffes, orange = tes erreurs, cercle vide = erreurs de l'adversaire. Clique pour naviguer.</div></div>
